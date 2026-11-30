@@ -1,7 +1,7 @@
 import { OrbitControls, Stars } from '@react-three/drei';
-import { useFrame, useThree } from '@react-three/fiber';
+import { useFrame } from '@react-three/fiber';
 import { Suspense, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
-import { Vector3, type DirectionalLight } from 'three';
+import { PerspectiveCamera, Vector3, type DirectionalLight } from 'three';
 import { DISTRICTS } from '@firstfall/sim/data/districts';
 import { buildDistrictError } from '@firstfall/sim/commands';
 import { cellCenter, getGrid, type CellId } from '@firstfall/sim/grid';
@@ -31,11 +31,18 @@ const SUN_OFFSET = new Vector3(-70, 45, 15);
 /** How far the view tilts towards the horizon at the closest zoom (radians). */
 const MAX_TILT = 1.05;
 
-/** Camera rig: orbit the globe, zoom in to play; rotation slows down near the surface. */
+/**
+ * Camera rig: orbit the globe, zoom in to play; rotation slows down near the surface.
+ *
+ * OrbitControls steer a hidden "orbit" camera that always looks at the planet center. Each frame
+ * the rendered camera copies that pose and, close to the ground, tilts towards the horizon. The
+ * tilt never touches the orbit camera, so the controls (which also update inside pointer and
+ * wheel handlers) can't pick it up and accumulate it.
+ */
 function CameraRig({ focus }: { focus: CellId | undefined }) {
   const controls = useRef<ComponentRef<typeof OrbitControls>>(null);
+  const orbitCamera = useMemo(() => new PerspectiveCamera(), []);
   const sun = useRef<DirectionalLight>(null);
-  const get = useThree((s) => s.get);
   const map = useGameStore(
     (s) => s.game?.system.planets.find((p) => p.id === s.activePlanetId)?.map,
   );
@@ -46,28 +53,19 @@ function CameraRig({ focus }: { focus: CellId | undefined }) {
     const [x, y, z] = focus !== undefined ? cellCenter(getGrid(frequency), focus) : [0, 0, 1];
     // Look at the focus from above and slightly south, so north stays up.
     const dir = new Vector3(x, y - 0.25, z).normalize();
-    const { camera } = get();
-    camera.position.copy(dir.multiplyScalar(PLANET_RADIUS * 2.1));
-    camera.lookAt(0, 0, 0);
+    orbitCamera.position.copy(dir.multiplyScalar(PLANET_RADIUS * 2.1));
+    orbitCamera.lookAt(0, 0, 0);
     controls.current?.update();
-  }, [get, focus, frequency]);
+  }, [orbitCamera, focus, frequency]);
 
-  // OrbitControls owns an untilted "orbit" pose. Each frame we restore it before the controls
-  // update (priority -2; drei updates the controls at -1), then tilt the rendered pose.
-  // If something else moved the camera since (e.g. refocusing), that new position wins.
-  const orbitPose = useRef<Vector3 | null>(null);
-  const tiltedPose = useRef<Vector3 | null>(null);
-  useFrame(({ camera }) => {
-    if (orbitPose.current && tiltedPose.current?.equals(camera.position))
-      camera.position.copy(orbitPose.current);
-  }, -2);
-
+  // Runs after drei updates the controls (priority -1).
   useFrame(({ camera }) => {
     const c = controls.current;
     if (c) {
-      const height = camera.position.length() - PLANET_RADIUS;
+      const height = orbitCamera.position.length() - PLANET_RADIUS;
       c.rotateSpeed = Math.min(1, Math.max(0.05, height / (PLANET_RADIUS * 1.6)));
-      orbitPose.current = camera.position.clone();
+      camera.position.copy(orbitCamera.position);
+      camera.quaternion.copy(orbitCamera.quaternion);
       // Close to the ground, swing the camera around the ground point it looks at, towards the
       // horizon, so relief is visible and the focus stays in the middle of the screen.
       const close =
@@ -79,7 +77,6 @@ function CameraRig({ focus }: { focus: CellId | undefined }) {
         camera.position.sub(pivot).applyAxisAngle(right, tilt).add(pivot);
         camera.lookAt(pivot);
       }
-      tiltedPose.current = camera.position.clone();
     }
     // The sun follows the camera from above-left so the visible side is always lit.
     const s = sun.current;
@@ -90,6 +87,7 @@ function CameraRig({ focus }: { focus: CellId | undefined }) {
     <>
       <OrbitControls
         ref={controls}
+        camera={orbitCamera}
         makeDefault
         enablePan={false}
         enableDamping
