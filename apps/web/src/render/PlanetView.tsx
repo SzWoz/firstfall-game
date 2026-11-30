@@ -1,5 +1,5 @@
 import { MapControls } from '@react-three/drei';
-import { useMemo, useState } from 'react';
+import { Suspense, useMemo, useState } from 'react';
 import { DISTRICTS } from '@firstfall/sim/data/districts';
 import { buildDistrictError } from '@firstfall/sim/commands';
 import { hexKey, hexNeighbors, parseHexKey, type HexCoord } from '@firstfall/sim/hex';
@@ -9,8 +9,11 @@ import { useGameStore } from '../store/gameStore';
 import { HexHighlight } from './HexHighlight';
 import { hexToWorld, mapCenter, structureHeight, tileTop } from './layout';
 import { Structures } from './Structures';
+import { SunLight } from './SunLight';
 import { TerrainLayer } from './TerrainLayer';
 import { UnitMesh } from './UnitMesh';
+
+const SKY = '#0d1626';
 
 export function PlanetView() {
   const game = useGameStore((s) => s.game);
@@ -77,16 +80,19 @@ export function PlanetView() {
 
   return (
     <>
-      <color attach="background" args={['#0b1020']} />
-      <ambientLight intensity={0.55} />
-      <directionalLight position={[12, 25, 8]} intensity={1.4} />
+      <color attach="background" args={[SKY]} />
+      <fog attach="fog" args={[SKY, 38, 85]} />
+      <hemisphereLight args={['#dbeaff', '#4a3f2c', 0.7]} />
       <group position={[-center[0], 0, -center[1]]}>
-        <TerrainLayer
-          map={map}
-          territory={territory}
-          onTileClick={clickTile}
-          onTileHover={setHover}
-        />
+        <SunLight target={mapCenter(map)} />
+        <Suspense fallback={null}>
+          <TerrainLayer
+            map={map}
+            territory={territory}
+            onTileClick={clickTile}
+            onTileHover={setHover}
+          />
+        </Suspense>
         <Structures map={map} cities={game.cities.filter((c) => c.planetId === planetId)} />
 
         {moveTargets.map((at) => (

@@ -25,6 +25,7 @@ export function App() {
       {/* Separate Canvas per view so each gets a fresh camera. */}
       <Canvas
         key={view}
+        shadows
         camera={
           view === 'planet'
             ? { position: [0, 20, 18], fov: 50 }

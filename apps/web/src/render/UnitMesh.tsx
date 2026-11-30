@@ -23,7 +23,7 @@ export function UnitMesh({ unit, baseY, selected, onClick }: Props) {
       }}
     >
       {unit.owner === 'player' ? (
-        <mesh position={[0, 0.45, 0]}>
+        <mesh position={[0, 0.45, 0]} castShadow>
           <capsuleGeometry args={[0.22, 0.4, 4, 8]} />
           <meshStandardMaterial
             color={exhausted ? '#64748b' : def.color}
@@ -31,7 +31,7 @@ export function UnitMesh({ unit, baseY, selected, onClick }: Props) {
           />
         </mesh>
       ) : (
-        <mesh position={[0, 0.3, 0]} rotation={[Math.PI, 0, 0]}>
+        <mesh position={[0, 0.3, 0]} rotation={[Math.PI, 0, 0]} castShadow>
           <coneGeometry args={[0.32, 0.6, 5]} />
           <meshStandardMaterial
             color={def.color}
