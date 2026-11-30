@@ -11,6 +11,7 @@ import {
 } from './geometry';
 import { useGroundTextures } from '../terrain/textureArrays';
 import { createTerrainMaterial } from './terrainMaterial';
+import { createOceanMaterial, setWaterTime } from './waterMaterial';
 import { PLANET_RADIUS, type PlanetSurface } from './surface';
 
 interface Props {
@@ -48,7 +49,9 @@ export function Globe({ surface, onCellClick, onCellHover }: Props) {
   const ground = useMemo(() => buildGlobeGeometry(surface), [surface]);
   const rivers = useMemo(() => buildRiverGeometry(surface), [surface]);
   const lines = useMemo(() => buildGridLines(surface), [surface]);
-  const ocean = useMemo(() => buildOceanGeometry(), []);
+  const ocean = useMemo(() => buildOceanGeometry(surface), [surface]);
+  const water = useMemo(() => createOceanMaterial(), []);
+  useEffect(() => () => water.dispose(), [water]);
   const groundTextures = useGroundTextures();
   const terrain = useMemo(() => createTerrainMaterial(groundTextures), [groundTextures]);
   useEffect(() => () => terrain.dispose(), [terrain]);
@@ -67,15 +70,17 @@ export function Globe({ surface, onCellClick, onCellHover }: Props) {
   useEffect(
     () => () => {
       ground.dispose();
+      ocean.dispose();
       rivers.dispose();
       lines.dispose();
     },
-    [ground, rivers, lines],
+    [ground, ocean, rivers, lines],
   );
 
   // The grid is a faint hint from orbit and clearer when zoomed in to play.
   const lineMat = useRef<LineBasicMaterial>(null);
-  useFrame(({ camera }) => {
+  useFrame(({ camera, clock }) => {
+    setWaterTime(water, clock.elapsedTime);
     const m = lineMat.current;
     if (!m) return;
     const height = camera.position.length() - PLANET_RADIUS;
@@ -101,16 +106,8 @@ export function Globe({ surface, onCellClick, onCellHover }: Props) {
   return (
     <group>
       <mesh geometry={ground} material={terrain} {...handlers} />
-      {/* Ocean surface at sea level; the sea floor colors show through near the coasts. */}
-      <mesh geometry={ocean} {...handlers}>
-        <meshStandardMaterial
-          color="#0c355c"
-          transparent
-          opacity={0.82}
-          roughness={0.42}
-          metalness={0}
-        />
-      </mesh>
+      {/* Animated water at sea level; the sea floor shows through the shallows. */}
+      <mesh geometry={ocean} material={water} {...handlers} />
       <mesh geometry={rivers} raycast={() => null}>
         <meshStandardMaterial
           color="#2f6e98"
