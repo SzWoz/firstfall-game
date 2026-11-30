@@ -1,5 +1,5 @@
 import { replayFromSeed } from '@firstfall/sim/actions';
-import { hexNeighbors } from '@firstfall/sim/hex';
+import { cellNeighbors, getGrid } from '@firstfall/sim/grid';
 import type { GameState } from '@firstfall/sim/types';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { loadActionLog } from '../src/games/service';
@@ -47,8 +47,12 @@ function firstBarracksAction(state: GameState) {
   const city = state.cities[0];
   if (!city) throw new Error('no city');
   const map = state.system.planets.find((p) => p.id === state.startPlanetId)?.map;
-  const at = hexNeighbors(city.pos).find((n) => map?.tiles[`${n.q},${n.r}`]?.terrain === 'plains');
-  if (!at) throw new Error('no plains next to city');
+  const at = map
+    ? cellNeighbors(getGrid(map.frequency), city.pos).find(
+        (n) => map.tiles[n]?.terrain === 'plains',
+      )
+    : undefined;
+  if (at === undefined) throw new Error('no plains next to city');
   return {
     type: 'buildDistrict' as const,
     planetId: state.startPlanetId,

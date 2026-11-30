@@ -11,18 +11,19 @@ import { z } from 'zod';
 const UNIT_TYPE_IDS = Object.keys(UNITS) as [UnitTypeId, ...UnitTypeId[]];
 const id = z.string().min(1).max(64);
 
-export const HexCoordSchema = z.object({ q: z.number().int(), r: z.number().int() });
+/** A CellId on a planet's geodesic grid (range-checked against the map by the sim). */
+export const CellIdSchema = z.number().int().min(0).max(1_000_000);
 
 export const GameActionSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('buildDistrict'),
     planetId: id,
-    at: HexCoordSchema,
+    at: CellIdSchema,
     district: z.enum(DISTRICT_IDS as [DistrictId, ...DistrictId[]]),
   }),
   z.object({ type: z.literal('trainUnit'), cityId: id, unit: z.enum(UNIT_TYPE_IDS) }),
-  z.object({ type: z.literal('moveUnit'), unitId: id, to: HexCoordSchema }),
-  z.object({ type: z.literal('attack'), unitId: id, target: HexCoordSchema }),
+  z.object({ type: z.literal('moveUnit'), unitId: id, to: CellIdSchema }),
+  z.object({ type: z.literal('attack'), unitId: id, target: CellIdSchema }),
   z.object({ type: z.literal('endTurn') }),
 ]);
 

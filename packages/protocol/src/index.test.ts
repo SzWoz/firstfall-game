@@ -1,5 +1,5 @@
 import { applyAction, type GameAction } from '@firstfall/sim/actions';
-import { hexNeighbors } from '@firstfall/sim/hex';
+import { cellNeighbors, getGrid } from '@firstfall/sim/grid';
 import { createNewGame } from '@firstfall/sim/newGame';
 import { describe, expect, it } from 'vitest';
 import { GameActionSchema, PostActionsBodySchema } from './index';
@@ -9,8 +9,9 @@ describe('protocol', () => {
     const s = createNewGame('proto');
     const city = s.cities[0];
     if (!city) throw new Error('no city');
-    const at = hexNeighbors(city.pos)[0];
-    if (!at) throw new Error('no neighbor');
+    const map = s.system.planets.find((p) => p.id === s.startPlanetId)?.map;
+    const at = map ? cellNeighbors(getGrid(map.frequency), city.pos)[0] : undefined;
+    if (at === undefined) throw new Error('no neighbor');
     const actions: GameAction[] = [
       { type: 'buildDistrict', planetId: s.startPlanetId, at, district: 'barracks' },
       { type: 'trainUnit', cityId: city.id, unit: 'marine' },
@@ -29,10 +30,12 @@ describe('protocol', () => {
   it('rejects malformed actions', () => {
     const bad = [
       { type: 'nuke' },
-      { type: 'buildDistrict', planetId: 'p', at: { q: 0, r: 0 }, district: 'casino' },
-      { type: 'moveUnit', unitId: 'u', to: { q: 0.5, r: 0 } },
+      { type: 'buildDistrict', planetId: 'p', at: 0, district: 'casino' },
+      { type: 'moveUnit', unitId: 'u', to: 0.5 },
+      { type: 'moveUnit', unitId: 'u', to: -1 },
+      { type: 'moveUnit', unitId: 'u', to: { q: 0, r: 0 } },
       { type: 'trainUnit', cityId: 'c', unit: 'dragon' },
-      { type: 'attack', unitId: '', target: { q: 0, r: 0 } },
+      { type: 'attack', unitId: '', target: 0 },
     ];
     for (const b of bad) expect(GameActionSchema.safeParse(b).success).toBe(false);
   });

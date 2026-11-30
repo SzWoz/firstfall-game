@@ -1,7 +1,7 @@
 # Firstfall — guide for working in this repo
 
 A browser turn-based 4X with a light city builder. The player starts as one colony city on a
-hostile planet, conquers it, and later expands to other planets. Combat is turn-based on a hex map
+hostile planet, conquers it, and later expands to other planets. Combat is turn-based on a hex grid laid over a spherical planet
 (and, later, in space).
 
 **Language:** talk to the user in Polish. Code, identifiers, file names and commit messages are in English.
@@ -23,7 +23,7 @@ docker/                            dev Dockerfile, entrypoint, Postgres init (cr
 ```
 
 Workspace packages are consumed as TypeScript source (no build step). Import sim modules by path:
-`@firstfall/sim/hex`, `@firstfall/sim/data/units`, and so on. The `exports` map is `"./*": "./src/*.ts"`.
+`@firstfall/sim/grid`, `@firstfall/sim/data/units`, and so on. The `exports` map is `"./*": "./src/*.ts"`.
 
 ## Commands
 
@@ -89,25 +89,37 @@ In dev builds, the web store is exposed as `window.__firstfall` (`getState()`, `
    store (`dispatch`, `endTurn`, `clickTile`). Game rules never live there. If a view needs a rule
    (e.g. "where can I build?"), expose a read-only function from `sim` (such as
    `buildDistrictError`, `reachableTiles`) and call it.
-9. **Hex grid:** axial coordinates `(q, r)`, pointy-top. Maps are rectangles stored in "odd-r"
-   offset layout and converted with `offsetToAxial`. All hex math is in `sim/hex.ts`, covered by
-   unit tests. Tiles are keyed by `hexKey(h)` = `"q,r"`.
-10. **Planets are not hex spheres.** There are two views:
+9. **Spherical grid:** a planet map is a geodesic (Goldberg) grid on the unit sphere: the vertices
+   of an icosahedron subdivided `frequency` times are cell centers, `10 * f^2 + 2` cells, all
+   hexagons except exactly 12 pentagons (5 neighbors). A cell is a dense integer `CellId`;
+   `PlanetMap.tiles[cellId]`. All grid math (neighbors in ring order, step distance, cells in
+   range, corners, direction -> cell) is in `sim/grid.ts`, built from `frequency` with exactly
+   rounded arithmetic only (no trig), cached per module and never stored in state. Use
+   `neighborsOf(map, cell)` / `gridOf(map)` from `queries.ts` in rules. +y is the north pole.
+10. **The planet is a globe; the grid is only an overlay.** There are two views:
     - `SystemView`: the 3D solar system (sun and clickable planets on orbits). Orbit position =
       `orbitPhase + orbitSpeed * turn`, plus a visual-only drift.
-    - `PlanetView`: a flat hex map of one planet (instanced hex prisms, `MapControls` camera).
-      Only planets with `playable: true` have a `map`.
-11. **Graphics stay simple:** flat colors and basic geometry. Function first, looks later.
+    - `PlanetView`: one planet as a continuous, displaced, vertex-colored globe (plus ocean,
+      rivers, atmosphere) with the cell grid, territory and highlights draped over it. Orbit camera
+      around the globe; it tilts towards the horizon when zoomed in. Clicks raycast the globe and
+      map the hit direction to a cell. Only planets with `playable: true` have a `map`.
+      The globe is derived only from tile data (`terrain`, `elevation`, `river`) plus visual detail
+      noise seeded by `map.detailSeed` (`render/planet/surface.ts`), so editing tiles edits the
+      planet. Gameplay never reads the rendered surface.
+11. **Graphics:** the planet aims for a realistic look (smooth relief, biome blending, per-pixel
+    rock / snow / micro relief in `render/planet/terrainMaterial.ts`). Units, districts and UI
+    stay simple basic geometry. Visual-only code may use `Math.sin`, GLSL noise etc.; it must
+    never feed back into the sim.
 
 ## Packages in detail
 
 ```
 packages/sim/src/
   types.ts      GameState and all state types
-  hex.ts        axial hex math (+ hex.test.ts)
+  grid.ts       geodesic sphere grid: CellId, neighbors, distance, corners (+ grid.test.ts)
   rng.ts        seeded RNG (+ rng.test.ts)
-  noise.ts      seeded value noise for terrain
-  mapgen.ts     star system + planet map generation
+  noise.ts      seeded 3D gradient / fractal / ridged noise (hash-based, also used by render)
+  mapgen.ts     star system + planet surface generation (elevation, ranges, biomes, rivers)
   newGame.ts    createNewGame(seed), CURRENT_SAVE_VERSION
   queries.ts    read-only helpers: territory, income, unit cap, lookups, formatYear
   commands.ts   Command union, applyCommand, buildDistrictError (+ commands.test.ts)
@@ -117,8 +129,9 @@ packages/sim/src/
   fauna.ts      fauna AI and nest spawning
   turn.ts       endTurn (+ turn.test.ts)
   draft.ts      cloneState, allocId, pushLog (draft-only helpers)
-  testing.ts    hand-built fixtures for tests (makeTestState, addUnit, setTerrain)
-  data/         static, typed definitions: terrain.ts, districts.ts, units.ts, balance.ts
+  testing.ts    hand-built fixtures for tests (makeTestState, addUnit, setTerrain, line, neighbors)
+  data/         static, typed definitions: terrain.ts, districts.ts, units.ts, balance.ts,
+                planetgen.ts (all planet generator knobs, incl. grid frequency)
 
 packages/protocol/src/index.ts   GameActionSchema, CreateGameBodySchema, PostActionsBodySchema,
                                  GameSummary/GameDetail/PostActionsResponse, ApiError codes
@@ -135,7 +148,10 @@ apps/server/test/  integration tests against firstfall_test (helpers.ts: createT
 apps/web/src/
   api/client.ts    typed fetch wrapper for the API (ApiRequestError)
   store/           gameStore.ts (sessions: local guest | remote; sync queue), persistence.ts (IndexedDB)
-  render/          R3F scenes: SystemView, PlanetView, TerrainLayer, Structures, UnitMesh, HexHighlight, TextSprite
+  render/          R3F scenes: SystemView, PlanetView, Structures, UnitMesh, TextSprite
+  render/planet/   globe: surface.ts (height/color field from tiles), geometry.ts (globe, ocean,
+                   rivers, grid lines, cell overlays, anchors), terrainMaterial.ts (shader detail),
+                   Globe.tsx, CellOverlay.tsx, placement.ts
   ui/              MainMenu (auth, game list, guest), TopBar/ResourceBar, SelectionPanel, DistrictPicker, LogPanel, HUD
 ```
 
@@ -161,7 +177,27 @@ Every error body has the `ApiError` shape `{ error, code, failedAt?, seq? }`.
 - Territory = every tile the city owns (center and districts) plus their neighbors. A district can
   be built on any undeveloped tile inside the territory or directly next to it. It costs materials
   and must stand on allowed terrain.
-- Units: one per tile. Water and nests are impassable. Moving costs the terrain's `moveCost`. A
+- Terrain (`TerrainId`, defined in `sim/data/terrain.ts`): `deepWater` (oceans and seas), `water`
+  (shallow: rivers and small lakes), `sand` (beaches, deserts), `plains`, `forest`, `hills`,
+  `mountains`, `snow` (polar caps and snowy peaks), `swamp`, `alienNest`. Move cost / defense bonus:
+  sand and plains 1/+0, swamp 2/+0, forest and hills 2/+1, mountains 3/+2, snow 3/+1. Districts by
+  terrain: habitat on plains/forest/sand/hills, farm on plains/forest, mine on hills/mountains,
+  barracks on plains/sand.
+- Planet generation (`sim/mapgen.ts`, knobs in `sim/data/planetgen.ts`, seeded): a continuous
+  field on the sphere is sampled at every cell center. Elevation = spherical continent caps
+  (one main continent, 1–3 secondary, a few islands) on domain-warped fractal noise; ~55% of
+  cells are below sea level (`deepWater`). Ridged noise along the warped crests forms mountain
+  ranges (chains of `mountains`) with `hills` around them. Temperature falls with |latitude| and
+  altitude (polar `snow` caps, snowy peaks). Moisture (noise + distance to water) picks forest /
+  plains / swamp / desert, then a majority filter smooths lowland biomes; warm low coasts get
+  beaches. Small enclosed water bodies are lakes (`water`). Rivers: a priority flood from the sea
+  gives every land cell a downstream neighbor; cells draining the largest rain-weighted area
+  become river cells (`water`, `tile.river` = downstream cell) that always reach a lake or the
+  sea. Each tile also stores `elevation` (sea floor < 0 < land, mountains highest) for the globe.
+  Thresholds are percentiles, so every seed gets a similar mix. The city starts on plains away
+  from the poles, with passable neighbors, forest and hills/mountains nearby, and at least 15% of
+  the planet reachable by land. Nests go on reachable plains/forest/swamp far enough away.
+- Units: one per tile. Both water types and nests are impassable. Moving costs the terrain's `moveCost`. A
   newly trained unit can act from the next turn. An attack targets an adjacent enemy or nest and
   ends the unit's movement.
 - Damage = `round(atk² / (atk + def) * damageScale) + rand(-1..1)`, minimum 1. Defense includes the
@@ -207,6 +243,16 @@ Every error body has the `ApiError` shape `{ error, code, failedAt?, seq? }`.
    `Exact` check fails until the schema and the type agree.
 3. Send it from the web store with `act(...)` / `dispatch(...)`. The server needs no changes.
 
+## How to change a planet's look or generation
+
+- Generator tuning (grid size, water share, mountain/hill shares, ridge shape, biomes, rivers,
+  start rules) lives in `sim/data/planetgen.ts`. It changes maps: bump `SIM_VERSION`.
+- Everything the globe shows comes from tiles: changing a tile's `terrain`, `elevation` or
+  `river` (by a future command or tool) changes the rendered planet; the globe is rebuilt when
+  that signature changes. Biome ground colors are `TERRAIN[id].color`.
+- Purely visual tuning (relief exaggeration, detail noise, snow line, rock, lighting, ocean)
+  lives in `apps/web/src/render/planet/` and needs no version bump.
+
 ## How to change the database
 
 Edit `apps/server/src/db/schema.ts`, run `npm run db:generate`, and commit the generated SQL in
@@ -215,8 +261,10 @@ Edit `apps/server/src/db/schema.ts`, run `npm run db:generate`, and commit the g
 
 ## Testing conventions
 
-- Sim tests use the small hand-built maps from `sim/testing.ts`. Don't depend on procedural
-  generation, except in the generation, replay and determinism tests themselves.
+- Sim tests use the small hand-built all-plains sphere from `sim/testing.ts` (frequency 5, 252
+  cells, city on a hexagon cell). Address cells by relation (`neighbors(s, c)[i]`,
+  `line(s, from, k)[k]` = a cell k steps away), never by hard-coded ids. Don't depend on
+  procedural generation, except in the generation, replay and determinism tests themselves.
 - For anything random, assert ranges and determinism (same seed → same result), not exact values.
 - Server tests are integration tests: they run against real Postgres (`firstfall_test`), use
   `app.inject()`, truncate tables before each test, and run files sequentially.

@@ -3,13 +3,23 @@ import { BALANCE } from './data/balance';
 import { DISTRICTS } from './data/districts';
 import { UNITS } from './data/units';
 import { applyCommand } from './commands';
-import { hex, hexAdd, hexDistance, hexKey } from './hex';
+import type { CellId } from './grid';
 import { createNewGame } from './newGame';
 import { computeIncome, formatYear } from './queries';
-import { TEST_PLANET, addUnit, cityPos, makeTestState, setTerrain } from './testing';
+import {
+  TEST_PLANET,
+  addUnit,
+  cityPos,
+  distance,
+  line,
+  makeTestState,
+  neighbors,
+  setTerrain,
+} from './testing';
 import { endTurn } from './turn';
 
-const E = hex(1, 0);
+const nb = (s: Parameters<typeof neighbors>[0], at: CellId, i: number) =>
+  neighbors(s, at)[i] as CellId;
 
 describe('endTurn', () => {
   it('advances the turn and does not mutate input', () => {
@@ -36,22 +46,23 @@ describe('endTurn', () => {
     s = applyCommand(s, {
       type: 'buildDistrict',
       planetId: TEST_PLANET,
-      at: hexAdd(cityPos(s), E),
+      at: nb(s, cityPos(s), 0),
       district: 'farm',
     }).state;
+    setTerrain(s, nb(s, cityPos(s), 3), 'hills');
     s = applyCommand(s, {
       type: 'buildDistrict',
       planetId: TEST_PLANET,
-      at: hexAdd(cityPos(s), hex(-1, 0)),
+      at: nb(s, cityPos(s), 3),
       district: 'mine',
     }).state;
     s = applyCommand(s, {
       type: 'buildDistrict',
       planetId: TEST_PLANET,
-      at: hexAdd(cityPos(s), hex(0, 1)),
+      at: nb(s, cityPos(s), 1),
       district: 'habitat',
     }).state;
-    addUnit(s, 'marine', hexAdd(cityPos(s), hex(0, -1)));
+    addUnit(s, 'marine', nb(s, cityPos(s), 4));
     const income = computeIncome(s);
     expect(income).toEqual({
       food:
@@ -68,7 +79,7 @@ describe('endTurn', () => {
   it('clamps food at zero during a shortage', () => {
     const s = makeTestState();
     s.resources.food = 0;
-    for (let i = 0; i < 5; i++) addUnit(s, 'marine', hexAdd(cityPos(s), hex(i - 2, -2)));
+    for (let i = 0; i < 5; i++) addUnit(s, 'marine', nb(s, cityPos(s), i));
     expect(computeIncome(s).food).toBeLessThan(0);
     expect(endTurn(s).resources.food).toBe(0);
   });
@@ -82,15 +93,15 @@ describe('endTurn', () => {
   });
 
   it('spawns fauna from nests on the spawn interval, up to the cap', () => {
-    let s = makeTestState({ width: 15, height: 9 });
-    const nest = hex(cityPos(s).q + 6, cityPos(s).r);
+    let s = makeTestState();
+    const nest = line(s, cityPos(s), 6)[6] as CellId;
     setTerrain(s, nest, 'alienNest');
     s.turn = BALANCE.nestSpawnInterval;
     s = endTurn(s);
     let fauna = Object.values(s.units).filter((u) => u.owner === 'fauna');
     expect(fauna).toHaveLength(1);
-    expect(fauna[0]?.homeNest).toBe(hexKey(nest));
-    expect(hexDistance(fauna[0]?.pos ?? nest, nest)).toBe(1);
+    expect(fauna[0]?.homeNest).toBe(nest);
+    expect(distance(s, fauna[0]?.pos ?? nest, nest)).toBe(1);
     for (let i = 0; i < BALANCE.nestSpawnInterval * 4; i++) s = endTurn(s);
     fauna = Object.values(s.units).filter((u) => u.owner === 'fauna');
     expect(fauna.length).toBeLessThanOrEqual(BALANCE.maxFaunaPerNest);
@@ -98,21 +109,21 @@ describe('endTurn', () => {
 
   it('fauna attacks an adjacent marine', () => {
     const s = makeTestState();
-    const m = addUnit(s, 'marine', hexAdd(cityPos(s), hex(0, -2)));
-    addUnit(s, 'crawler', hexAdd(m.pos, E), { hp: 100 });
+    const m = addUnit(s, 'marine', line(s, cityPos(s), 2, 2)[2] as CellId);
+    addUnit(s, 'crawler', line(s, cityPos(s), 3, 2)[3] as CellId, { hp: 100 });
     const next = endTurn(s);
     expect(next.units[m.id]?.hp ?? 0).toBeLessThan(UNITS.marine.maxHp);
   });
 
   it('fauna moves toward and raids the city when no units are around', () => {
     let s = makeTestState();
-    const c = addUnit(s, 'crawler', hexAdd(hexAdd(hexAdd(cityPos(s), E), E), E));
-    const startDist = hexDistance(c.pos, cityPos(s));
+    const c = addUnit(s, 'crawler', line(s, cityPos(s), 3)[3] as CellId);
+    const startDist = distance(s, c.pos, cityPos(s));
     s.resources = { food: 30, materials: 30, energy: 30 };
     s = endTurn(s);
     const moved = s.units[c.id];
     expect(moved).toBeDefined();
-    expect(hexDistance(moved?.pos ?? c.pos, cityPos(s))).toBeLessThan(startDist);
+    expect(distance(s, moved?.pos ?? c.pos, cityPos(s))).toBeLessThan(startDist);
     // Adjacent now: next turn it raids.
     const before = s.resources;
     s = endTurn(s);
@@ -122,15 +133,15 @@ describe('endTurn', () => {
 
   it('fauna never enters water', () => {
     let s = makeTestState();
-    for (const t of Object.values(s.system.planets[0]?.map?.tiles ?? {})) {
-      if (hexDistance(t.coord, cityPos(s)) === 2) t.terrain = 'water';
+    for (const t of s.system.planets[0]?.map?.tiles ?? []) {
+      if (distance(s, t.cell, cityPos(s)) === 2) t.terrain = 'water';
     }
-    addUnit(s, 'crawler', hexAdd(hexAdd(hexAdd(cityPos(s), E), E), E));
+    addUnit(s, 'crawler', line(s, cityPos(s), 3)[3] as CellId);
     for (let i = 0; i < 10; i++) {
       s = endTurn(s);
       for (const u of Object.values(s.units)) {
-        expect(s.system.planets[0]?.map?.tiles[hexKey(u.pos)]?.terrain).not.toBe('water');
-        expect(hexDistance(u.pos, cityPos(s))).toBeGreaterThan(2);
+        expect(s.system.planets[0]?.map?.tiles[u.pos]?.terrain).not.toBe('water');
+        expect(distance(s, u.pos, cityPos(s))).toBeGreaterThan(2);
       }
     }
   });
