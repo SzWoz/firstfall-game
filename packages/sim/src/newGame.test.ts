@@ -2,10 +2,17 @@ import { describe, expect, it } from 'vitest';
 import { BALANCE } from './data/balance';
 import { TERRAIN } from './data/terrain';
 import { PLANETGEN } from './data/planetgen';
-import { cellCountFor, cellDistance, cellNeighbors, cellsInRange, getGrid } from './grid';
+import {
+  cellAtDirection,
+  cellCountFor,
+  cellDistance,
+  cellNeighbors,
+  cellsInRange,
+  getGrid,
+} from './grid';
 import { reachableArea } from './mapgen';
 import { createNewGame } from './newGame';
-import type { PlanetMap, TerrainId, Tile } from './types';
+import type { PlanetMap, River, TerrainId, Tile } from './types';
 
 const grid = getGrid(PLANETGEN.gridFrequency);
 const hexDistance = (a: number, b: number) => cellDistance(grid, a, b);
@@ -72,7 +79,6 @@ describe('createNewGame', () => {
         expect(water / TOTAL).toBeGreaterThan(0.45);
         expect(water / TOTAL).toBeLessThan(0.7);
         expect(count(map, 'deepWater')).toBeGreaterThan(TOTAL * 0.4);
-        expect(count(map, 'water')).toBeGreaterThan(0);
         expect(count(map, 'plains')).toBeGreaterThan(100);
         expect(count(map, 'forest')).toBeGreaterThan(50);
         expect(count(map, 'hills')).toBeGreaterThan(30);
@@ -109,26 +115,116 @@ describe('createNewGame', () => {
       }
     });
 
-    it('rivers flow downstream into the sea', () => {
-      let riverCells = 0;
-      for (const { map } of games) {
-        for (const t of map.tiles) {
-          if (t.river === undefined) continue;
-          riverCells++;
-          expect(t.terrain).toBe('water');
-          expect(hexNeighbors(t.cell)).toContain(t.river);
-          // Following the river always ends in a lake or the ocean.
-          let cur: Tile | undefined = t;
-          for (let i = 0; i < TOTAL && cur?.river !== undefined; i++) cur = map.tiles[cur.river];
-          expect(cur?.river).toBeUndefined();
-          expect(['water', 'deepWater']).toContain(cur?.terrain);
+    describe('rivers', () => {
+      const isWater = (t?: Tile) => t?.terrain === 'water' || t?.terrain === 'deepWater';
+      const point = (r: River, i: number): [number, number, number] => [
+        r.path[3 * i] as number,
+        r.path[3 * i + 1] as number,
+        r.path[3 * i + 2] as number,
+      ];
+      const tileAt = (map: PlanetMap, p: readonly number[]) =>
+        map.tiles[cellAtDirection(grid, p[0] as number, p[1] as number, p[2] as number)];
+
+      it('are well-formed polylines on the sphere, widening and descending downstream', () => {
+        for (const { map } of games) {
+          expect(map.rivers.length).toBeGreaterThan(5);
+          for (const r of map.rivers) {
+            const n = r.width.length;
+            expect(n).toBeGreaterThanOrEqual(2);
+            expect(r.path).toHaveLength(3 * n);
+            expect(r.elevation).toHaveLength(n);
+            for (let i = 0; i < n; i++) {
+              const [x, y, z] = point(r, i);
+              expect(Math.abs(Math.sqrt(x * x + y * y + z * z) - 1)).toBeLessThan(1e-4);
+              expect(r.width[i]).toBeGreaterThan(0);
+              expect(r.width[i]).toBeLessThanOrEqual(1);
+              expect(r.elevation[i]).toBeGreaterThanOrEqual(0);
+              if (i === 0) continue;
+              expect(r.width[i] as number).toBeGreaterThanOrEqual(r.width[i - 1] as number);
+              expect(r.elevation[i] as number).toBeLessThanOrEqual(
+                (r.elevation[i - 1] as number) + 1e-9,
+              );
+            }
+          }
         }
-      }
-      expect(riverCells).toBeGreaterThan(games.length * 10);
+      });
+
+      it('end in the sea, a lake, or exactly on the river they join', () => {
+        for (const { map } of games) {
+          // Every point except each river's own last one.
+          const points = new Set<string>();
+          for (const r of map.rivers) {
+            for (let i = 0; i + 1 < r.width.length; i++) points.add(point(r, i).join(','));
+          }
+          let mouths = 0;
+          for (const r of map.rivers) {
+            const last = point(r, r.width.length - 1);
+            if (points.has(last.join(','))) continue;
+            expect(isWater(tileAt(map, last))).toBe(true);
+            expect(r.elevation[r.width.length - 1]).toBe(0);
+            mouths++;
+          }
+          expect(mouths).toBeGreaterThan(0);
+        }
+      });
+
+      it('start in the highlands', () => {
+        for (const { map } of games) {
+          const sources = map.rivers.map((r) => r.elevation[0] as number);
+          expect(Math.max(...sources)).toBeGreaterThanOrEqual(PLANETGEN.rivers.minSourceHeight);
+        }
+      });
+
+      it('mark exactly the land cells they cross, which stay land', () => {
+        for (const { map } of games) {
+          const crossed = new Set<number>();
+          for (const r of map.rivers) {
+            for (let i = 0; i + 1 < r.width.length; i++) {
+              const a = point(r, i);
+              const b = point(r, i + 1);
+              for (let k = 0; k <= 8; k++) {
+                const t = k / 8;
+                const p = [0, 1, 2].map(
+                  (d) => (a[d] as number) + ((b[d] as number) - (a[d] as number)) * t,
+                );
+                const tile = tileAt(map, p);
+                if (tile && !isWater(tile)) crossed.add(tile.cell);
+              }
+            }
+          }
+          const marked = map.tiles.filter((t) => t.hasRiver);
+          expect(marked.length).toBeGreaterThan(30);
+          for (const t of marked) {
+            expect(crossed.has(t.cell)).toBe(true);
+            expect(isWater(t)).toBe(false);
+          }
+        }
+      });
+
+      it('stay compact', () => {
+        for (const { map } of games) {
+          const points = map.rivers.reduce((a, r) => a + r.width.length, 0);
+          expect(points).toBeLessThan(1500);
+          expect(JSON.stringify(map.rivers).length).toBeLessThan(60_000);
+        }
+      });
     });
 
-    it('produces swamps, mountains and snow on most seeds', () => {
+    it('keeps the merged terrain mix in sane ranges', () => {
+      const land = (map: PlanetMap) => TOTAL - count(map, 'water', 'deepWater');
+      for (const { map } of games) {
+        const share = (...ids: TerrainId[]) => count(map, ...ids) / land(map);
+        expect(share('mountains', 'snow')).toBeGreaterThan(0.03);
+        expect(share('mountains')).toBeLessThan(0.15);
+        expect(share('hills')).toBeGreaterThan(0.08);
+        expect(share('hills')).toBeLessThan(0.3);
+        expect(share('plains', 'forest', 'swamp', 'sand')).toBeGreaterThan(0.45);
+      }
+    });
+
+    it('produces swamps, mountains, snow and lakes on most seeds', () => {
       const has = (id: TerrainId) => games.filter(({ map }) => count(map, id) > 0).length;
+      expect(has('water')).toBeGreaterThanOrEqual(SEEDS.length * 0.5);
       expect(has('swamp')).toBeGreaterThanOrEqual(SEEDS.length * 0.8);
       expect(has('mountains')).toBeGreaterThanOrEqual(SEEDS.length * 0.8);
       expect(has('snow')).toBeGreaterThanOrEqual(SEEDS.length * 0.8);

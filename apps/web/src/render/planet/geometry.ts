@@ -1,5 +1,5 @@
 /** Geometry builders for the globe and everything draped over it. Visual only. */
-import { BufferAttribute, BufferGeometry, CatmullRomCurve3, Quaternion, Vector3 } from 'three';
+import { BufferAttribute, BufferGeometry, Quaternion, Vector3 } from 'three';
 import {
   cellCenter,
   cellCorners,
@@ -7,7 +7,6 @@ import {
   type CellId,
   type Vec3,
 } from '@firstfall/sim/grid';
-import { makeFractalNoise, subSeed } from '@firstfall/sim/noise';
 import { PLANET_RADIUS, SET_COUNT, type PlanetSurface } from './surface';
 
 /** Subdivision of the rendered surface mesh (vertices ~ 10 * f^2). */
@@ -184,64 +183,36 @@ export function cellAnchor(surface: PlanetSurface, cell: CellId): Anchor {
 }
 
 /**
- * River ribbons: each river is a smooth curve through the centers of its cells, ending at the
- * shore, slightly meandering, widening downstream.
+ * River ribbons: a basic strip along each river polyline of `map.rivers` (sim-generated, already
+ * smoothed and meandering), widening downstream.
  */
 export function buildRiverGeometry(surface: PlanetSurface): BufferGeometry {
-  const { grid, map } = surface;
-  const tiles = map.tiles;
-  const fed = new Set<CellId>();
-  for (const t of tiles) if (t.river !== undefined) fed.add(t.river);
-  const drawn = new Set<CellId>();
   const pos: number[] = [];
   const index: number[] = [];
   const spacing = surface.cellSpacing / PLANET_RADIUS;
-  const meander = makeFractalNoise(subSeed(map.detailSeed, 20), { frequency: 30, octaves: 2 });
-
-  for (const source of tiles) {
-    if (source.river === undefined || fed.has(source.cell)) continue;
-    // Walk downstream; stop after joining an already drawn river or reaching open water.
-    const path: Vector3[] = [];
-    let cur: CellId | undefined = source.cell;
-    while (cur !== undefined) {
-      const t = tiles[cur];
-      const [x, y, z] = cellCenter(grid, cur);
-      path.push(new Vector3(x, y, z));
-      if (!t || t.river === undefined || drawn.has(cur)) break;
-      drawn.add(cur);
-      const next: CellId = t.river;
-      const nt = tiles[next];
-      if (nt && nt.river === undefined) {
-        // Into a lake or the sea: end on the shore between the two cells.
-        const [nx, ny, nz] = cellCenter(grid, next);
-        path.push(new Vector3((x + nx) / 2, (y + ny) / 2, (z + nz) / 2));
-        break;
-      }
-      cur = next;
+  for (const river of surface.map.rivers) {
+    const n = river.width.length;
+    if (n < 2) continue;
+    const pts: Vector3[] = [];
+    for (let i = 0; i < n; i++) {
+      const p = river.path;
+      pts.push(new Vector3(p[3 * i], p[3 * i + 1], p[3 * i + 2]).normalize());
     }
-    if (path.length < 2) continue;
-    const curve = new CatmullRomCurve3(path, false, 'centripetal');
-    const samples = Math.max(4, (path.length - 1) * 8);
-    const pts = curve.getSpacedPoints(samples);
     const base = pos.length / 3;
-    for (let i = 0; i <= samples; i++) {
-      const p = (pts[i] as Vector3).clone().normalize();
-      const tangent = curve.getTangentAt(i / samples);
+    for (let i = 0; i < n; i++) {
+      const p = pts[i] as Vector3;
+      const tangent = (pts[Math.min(n - 1, i + 1)] as Vector3)
+        .clone()
+        .sub(pts[Math.max(0, i - 1)] as Vector3);
       const side = new Vector3().crossVectors(tangent, p).normalize();
-      // Irregular meanders; none at the ends so rivers still join and reach the shore.
-      const along0 = i / samples;
-      const fade = Math.min(1, along0 * 6, (1 - along0) * 6);
-      p.addScaledVector(side, meander(p.x, p.y, p.z) * 0.35 * spacing * fade).normalize();
-      const along = i / samples;
-      const width = (0.05 + 0.07 * Math.min(1, (along * path.length + 1) / 6)) * spacing;
-      const r = surface.topRadius(p.x, p.y, p.z) + 0.035;
+      const width = (0.04 + 0.1 * (river.width[i] as number)) * spacing;
       for (const s of [-1, 1]) {
         const q = p
           .clone()
           .addScaledVector(side, (s * width) / 2)
           .normalize();
-        const rr = Math.max(r, surface.topRadius(q.x, q.y, q.z) + 0.035);
-        pos.push(q.x * rr, q.y * rr, q.z * rr);
+        const r = surface.topRadius(q.x, q.y, q.z) + 0.035;
+        pos.push(q.x * r, q.y * r, q.z * r);
       }
       if (i > 0) {
         const a = base + 2 * (i - 1);

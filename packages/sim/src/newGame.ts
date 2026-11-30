@@ -3,7 +3,7 @@ import { generatePlanetMap, generateStarSystem } from './mapgen';
 import { seedFrom } from './rng';
 import type { GameState, Planet, Tile } from './types';
 
-export const CURRENT_SAVE_VERSION = 2 as const;
+export const CURRENT_SAVE_VERSION = 3 as const;
 
 export function createNewGame(seed: string): GameState {
   const rng = { rngState: seedFrom(seed) };

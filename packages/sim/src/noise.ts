@@ -22,13 +22,18 @@ const GRAD = [
 
 const fade = (t: number) => t * t * t * (t * (t * 6 - 15) + 10);
 
+function corner(s: number, ix: number, iy: number, iz: number, fx: number, fy: number, fz: number) {
+  // h % 12 computed in int32 range: h = 2q + b  =>  h % 12 = 2 * (q % 6) + b.
+  const h = hash(s, ix, iy, iz);
+  const g = (2 * ((h >>> 1) % 6) + (h & 1)) * 3;
+  return (GRAD[g] as number) * fx + (GRAD[g + 1] as number) * fy + (GRAD[g + 2] as number) * fz;
+}
+
+const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+
 /** Signed gradient noise in roughly [-1, 1], with features about 1 unit apart. */
 export function makeGradientNoise(seed: number): Noise3 {
   const s = seed | 0;
-  const corner = (ix: number, iy: number, iz: number, fx: number, fy: number, fz: number) => {
-    const g = (hash(s, ix, iy, iz) % 12) * 3;
-    return (GRAD[g] as number) * fx + (GRAD[g + 1] as number) * fy + (GRAD[g + 2] as number) * fz;
-  };
   return (x, y, z) => {
     const x0 = Math.floor(x);
     const y0 = Math.floor(y);
@@ -39,15 +44,14 @@ export function makeGradientNoise(seed: number): Noise3 {
     const u = fade(fx);
     const v = fade(fy);
     const w = fade(fz);
-    const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
-    const n000 = corner(x0, y0, z0, fx, fy, fz);
-    const n100 = corner(x0 + 1, y0, z0, fx - 1, fy, fz);
-    const n010 = corner(x0, y0 + 1, z0, fx, fy - 1, fz);
-    const n110 = corner(x0 + 1, y0 + 1, z0, fx - 1, fy - 1, fz);
-    const n001 = corner(x0, y0, z0 + 1, fx, fy, fz - 1);
-    const n101 = corner(x0 + 1, y0, z0 + 1, fx - 1, fy, fz - 1);
-    const n011 = corner(x0, y0 + 1, z0 + 1, fx, fy - 1, fz - 1);
-    const n111 = corner(x0 + 1, y0 + 1, z0 + 1, fx - 1, fy - 1, fz - 1);
+    const n000 = corner(s, x0, y0, z0, fx, fy, fz);
+    const n100 = corner(s, x0 + 1, y0, z0, fx - 1, fy, fz);
+    const n010 = corner(s, x0, y0 + 1, z0, fx, fy - 1, fz);
+    const n110 = corner(s, x0 + 1, y0 + 1, z0, fx - 1, fy - 1, fz);
+    const n001 = corner(s, x0, y0, z0 + 1, fx, fy, fz - 1);
+    const n101 = corner(s, x0 + 1, y0, z0 + 1, fx - 1, fy, fz - 1);
+    const n011 = corner(s, x0, y0 + 1, z0 + 1, fx, fy - 1, fz - 1);
+    const n111 = corner(s, x0 + 1, y0 + 1, z0 + 1, fx - 1, fy - 1, fz - 1);
     return lerp(
       lerp(lerp(n000, n100, u), lerp(n010, n110, u), v),
       lerp(lerp(n001, n101, u), lerp(n011, n111, u), v),
