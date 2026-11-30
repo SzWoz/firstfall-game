@@ -107,7 +107,10 @@ In dev builds, the web store is exposed as `window.__firstfall` (`getState()`, `
       noise seeded by `map.detailSeed` (`render/planet/surface.ts`), so editing tiles edits the
       planet. Gameplay never reads the rendered surface.
 11. **Graphics:** the planet aims for a realistic look (smooth relief, biome blending, per-pixel
-    rock / snow / micro relief in `render/planet/terrainMaterial.ts`). Units, districts and UI
+    rock / snow / micro relief in `render/planet/terrainMaterial.ts`). The ground uses CC0 Poly
+    Haven photo textures (`apps/web/public/textures/terrain/`, credits in `CREDITS.md`), grouped
+    into at most 8 texture sets in `render/terrain/looks.ts`; each terrain maps to one set
+    (`TERRAIN_SET`, so a new terrain id won't compile until you pick its set). Units, districts and UI
     stay simple basic geometry. Visual-only code may use `Math.sin`, GLSL noise etc.; it must
     never feed back into the sim.
 
@@ -152,6 +155,8 @@ apps/web/src/
   render/planet/   globe: surface.ts (height/color field from tiles), geometry.ts (globe, ocean,
                    rivers, grid lines, cell overlays, anchors), terrainMaterial.ts (shader detail),
                    Globe.tsx, CellOverlay.tsx, placement.ts
+  render/terrain/  looks.ts (ground texture sets and variants), textureArrays.ts (packs the photos
+                   into two texture arrays for the triplanar splat)
   ui/              MainMenu (auth, game list, guest), TopBar/ResourceBar, SelectionPanel, DistrictPicker, LogPanel, HUD
 ```
 

@@ -8,17 +8,21 @@ import {
   type Vec3,
 } from '@firstfall/sim/grid';
 import { makeFractalNoise, subSeed } from '@firstfall/sim/noise';
-import { PLANET_RADIUS, type PlanetSurface } from './surface';
+import { PLANET_RADIUS, SET_COUNT, type PlanetSurface } from './surface';
 
 /** Subdivision of the rendered surface mesh (vertices ~ 10 * f^2). */
 export const SURFACE_FREQUENCY = 128;
 
-/** The displaced, vertex-colored ground mesh (sea floor included; the ocean is a separate sphere). */
+/**
+ * The displaced ground mesh (sea floor included; the ocean is a separate sphere), with vertex
+ * colors and ground texture-set weights (`splatA` = sets 0-3, `splatB` = sets 4-7).
+ */
 export function buildGlobeGeometry(surface: PlanetSurface): BufferGeometry {
   const mesh = getSphereMesh(SURFACE_FREQUENCY);
   const count = mesh.vertexCount;
   const positions = new Float32Array(3 * count);
   const colors = new Float32Array(3 * count);
+  const splat = [new Float32Array(4 * count), new Float32Array(4 * count)] as const;
   let hint: CellId = 0;
   for (let i = 0; i < count; i++) {
     const x = mesh.centers[3 * i] as number;
@@ -32,10 +36,15 @@ export function buildGlobeGeometry(surface: PlanetSurface): BufferGeometry {
     colors[3 * i] = s.color.r;
     colors[3 * i + 1] = s.color.g;
     colors[3 * i + 2] = s.color.b;
+    for (let k = 0; k < SET_COUNT; k++) {
+      (splat[k >> 2] as Float32Array)[4 * i + (k & 3)] = s.weights[k] as number;
+    }
   }
   const geo = new BufferGeometry();
   geo.setAttribute('position', new BufferAttribute(positions, 3));
   geo.setAttribute('color', new BufferAttribute(colors, 3));
+  geo.setAttribute('splatA', new BufferAttribute(splat[0], 4));
+  geo.setAttribute('splatB', new BufferAttribute(splat[1], 4));
   geo.setIndex(new BufferAttribute(new Uint32Array(mesh.triangles), 1));
   geo.computeVertexNormals();
   geo.computeBoundingSphere();

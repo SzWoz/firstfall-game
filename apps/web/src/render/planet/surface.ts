@@ -18,6 +18,11 @@ import {
 } from '@firstfall/sim/grid';
 import { makeFractalNoise, makeRidgedNoise, subSeed, type Noise3 } from '@firstfall/sim/noise';
 import type { PlanetMap, TerrainId, Tile } from '@firstfall/sim/types';
+import { ROCK_SET, SAND_SET, SNOW_SET, TERRAIN_SET, TEXTURE_SETS } from '../terrain/looks';
+
+/** Number of ground texture sets (weights per vertex). */
+export const SET_COUNT = 8;
+if (TEXTURE_SETS.length > SET_COUNT) throw new Error('too many ground texture sets');
 
 /** Globe radius at sea level, world units. */
 export const PLANET_RADIUS = 20;
@@ -31,6 +36,11 @@ export interface SurfaceSample {
   /** Ground height relative to sea level (negative under water). */
   height: number;
   color: Color;
+  /**
+   * Weight of each ground texture set (`TEXTURE_SETS` order), summing to 1 on land and 0 where
+   * only water cells are near. Shared buffer: copy it before the next call.
+   */
+  weights: Float32Array;
 }
 
 export interface PlanetSurface {
@@ -53,6 +63,12 @@ const DARK_ROCK = new Color('#4d4640');
 const BEACH = new Color('#d6c393');
 const SEABED_SHALLOW = new Color('#7fb3a2');
 const SEABED_DEEP = new Color('#0a1a30');
+
+/** Moves a share `t` of all weight onto one set. */
+function blendWeights(weights: Float32Array, set: number, t: number): void {
+  for (let i = 0; i < SET_COUNT; i++) weights[i] = (weights[i] as number) * (1 - t);
+  weights[set] = (weights[set] as number) + t;
+}
 
 export function createSurface(map: PlanetMap): PlanetSurface {
   const grid = getGrid(map.frequency);
@@ -87,6 +103,16 @@ export function createSurface(map: PlanetMap): PlanetSurface {
   const paintsLand = new Float32Array(n);
   const tiles = map.tiles;
   const landColor = (t: Tile) => new Color(TERRAIN[t.terrain].color);
+  /** Per-cell texture-set weights, SET_COUNT per cell. */
+  const setWeights = new Float32Array(n * SET_COUNT);
+  const addWeight = (c: CellId, set: number, w: number) => {
+    const i = c * SET_COUNT + set;
+    setWeights[i] = (setWeights[i] as number) + w;
+  };
+  const paint = (c: CellId, t: Tile, w: number) => {
+    const set = TERRAIN_SET[t.terrain];
+    if (set !== null) addWeight(c, set, w);
+  };
   for (let c = 0; c < n; c++) {
     const t = tiles[c] as Tile;
     const e = t.elevation;
@@ -102,11 +128,18 @@ export function createSurface(map: PlanetMap): PlanetSurface {
         .filter((nt) => !isWater(nt.terrain));
       const col = new Color(0, 0, 0);
       for (const nt of around) col.add(landColor(nt));
+      for (const nt of around) paint(c, nt, 1 / around.length);
+      if (around.length === 0) paint(c, t, 1);
       colors.push(around.length > 0 ? col.multiplyScalar(1 / around.length) : landColor(t));
     } else if (t.terrain === 'snow' && e >= 0.45) {
       // Snowy peaks: rock with snow; the shader adds snow by altitude and slope on top.
       colors.push(landColor(t).lerp(ROCK, 0.45));
-    } else colors.push(landColor(t));
+      addWeight(c, SNOW_SET, 0.55);
+      addWeight(c, ROCK_SET, 0.45);
+    } else {
+      colors.push(landColor(t));
+      paint(c, t, 1);
+    }
   }
   const rings: CellId[][] = [];
   for (let c = 0; c < n; c++) rings.push(cellsInRange(grid, c, 2));
@@ -123,6 +156,7 @@ export function createSurface(map: PlanetMap): PlanetSurface {
 
   let lastCell: CellId = 0;
   const tmp = new Color();
+  const weights = new Float32Array(SET_COUNT);
   const warpAmp = spacing * 0.45;
 
   function sample(
@@ -173,7 +207,7 @@ export function createSurface(map: PlanetMap): PlanetSurface {
     h += LAND_SCALE * (0.035 * ground(x, y, z) * (1 - 0.6 * fl) + 0.008 * fine(x, y, z)) * landish;
     h += (1 - landish) * SEA_SCALE * 0.04 * ground(x, y, z);
 
-    const out: SurfaceSample = { radius: PLANET_RADIUS + h, height: h, color: tmp };
+    const out: SurfaceSample = { radius: PLANET_RADIUS + h, height: h, color: tmp, weights };
     if (!withColor) return out;
 
     // Color: narrower kernel over domain-warped coordinates, so biome borders are organic.
@@ -181,6 +215,7 @@ export function createSurface(map: PlanetMap): PlanetSurface {
     const wy = y + warpAmp * warpB(x, y, z);
     const wz = z + warpAmp * warpC(x, y, z);
     const col = new Color(0, 0, 0);
+    weights.fill(0);
     let csum = 0;
     for (const c of ring) {
       const dx = wx - (grid.centers[3 * c] as number);
@@ -195,6 +230,30 @@ export function createSurface(map: PlanetMap): PlanetSurface {
       col.g += w * (colors[c] as Color).g;
       col.b += w * (colors[c] as Color).b;
     }
+    // Texture weights: same kernel, but over a stronger warp, so single cells don't show their
+    // polygon outline in the ground texture.
+    const tx =
+      x + 1.5 * warpAmp * warpA(x * 0.6, y * 0.6, z * 0.6) + 0.5 * warpAmp * warpB(z, x, y);
+    const ty =
+      y + 1.5 * warpAmp * warpB(x * 0.6, y * 0.6, z * 0.6) + 0.5 * warpAmp * warpC(z, x, y);
+    const tz =
+      z + 1.5 * warpAmp * warpC(x * 0.6, y * 0.6, z * 0.6) + 0.5 * warpAmp * warpA(z, x, y);
+    let tsum = 0;
+    for (const c of ring) {
+      const dx = tx - (grid.centers[3 * c] as number);
+      const dy = ty - (grid.centers[3 * c + 1] as number);
+      const dz = tz - (grid.centers[3 * c + 2] as number);
+      const d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 >= colorR2) continue;
+      const k = 1 - d2 / colorR2;
+      const w = k * k * k * (paintsLand[c] as number);
+      if (w <= 0) continue;
+      tsum += w;
+      for (let i = 0; i < SET_COUNT; i++)
+        weights[i] = (weights[i] as number) + w * (setWeights[c * SET_COUNT + i] as number);
+    }
+    if (tsum > 1e-9) for (let i = 0; i < SET_COUNT; i++) weights[i] = (weights[i] as number) / tsum;
+    else weights[SAND_SET] = 1;
     if (csum > 1e-9) col.multiplyScalar(1 / csum);
     else col.copy(BEACH);
 
@@ -207,9 +266,15 @@ export function createSurface(map: PlanetMap): PlanetSurface {
       const rel = h / LAND_SCALE;
       // Ranges read as rock even where the ground mesh is gentle (the shader adds slope rock and
       // the snow line per pixel).
-      col.lerp(ridge > 0.55 ? DARK_ROCK : ROCK, Math.min(1, m * m * (0.35 + 0.5 * ridge)));
+      const rock = Math.min(1, m * m * (0.35 + 0.5 * ridge));
+      col.lerp(ridge > 0.55 ? DARK_ROCK : ROCK, rock);
+      blendWeights(weights, ROCK_SET, rock);
       // Beaches right at the waterline on warm coasts.
-      if (rel < 0.02 && lat < 0.75) col.lerp(BEACH, (1 - rel / 0.02) * 0.6);
+      if (rel < 0.02 && lat < 0.75) {
+        const beach = (1 - rel / 0.02) * 0.6;
+        col.lerp(BEACH, beach);
+        blendWeights(weights, SAND_SET, beach);
+      }
       // Natural variation.
       const v = 1 + 0.14 * tint(x, y, z) + 0.05 * fine(x, y, z);
       col.multiplyScalar(v);
