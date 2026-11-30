@@ -1,0 +1,51 @@
+# Local development backend: API server + Postgres. The web client runs on the host (npm run dev).
+name: firstfall
+
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: firstfall
+      POSTGRES_PASSWORD: firstfall
+      POSTGRES_DB: firstfall
+    ports:
+      - '5433:5432' # host 5433 to avoid clashing with other local Postgres
+    volumes:
+      - db-data:/var/lib/postgresql/data
+      - ./docker/postgres-init.sql:/docker-entrypoint-initdb.d/10-test-db.sql:ro
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U firstfall -d firstfall']
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  server:
+    build:
+      context: .
+      dockerfile: docker/node-dev.Dockerfile
+    command: ['npm', 'run', 'dev', '-w', '@firstfall/server']
+    working_dir: /app
+    environment:
+      NODE_ENV: development
+      PORT: 4000
+      DATABASE_URL: postgres://firstfall:firstfall@db:5432/firstfall
+      TEST_DATABASE_URL: postgres://firstfall:firstfall@db:5432/firstfall_test
+      # Dev-only default; override via a .env file for anything shared.
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:-dev-only-secret-change-me-0123456789abcdef}
+      BETTER_AUTH_URL: http://localhost:5173
+    ports:
+      - '4000:4000'
+    volumes:
+      - .:/app
+      - node-modules:/app/node_modules
+      - server-node-modules:/app/apps/server/node_modules
+      - web-node-modules:/app/apps/web/node_modules
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  db-data:
+  node-modules:
+  server-node-modules:
+  web-node-modules:

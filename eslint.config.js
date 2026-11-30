@@ -19,7 +19,7 @@ export default tseslint.config(
   },
   {
     // Architecture rule: the simulation must stay pure TS and deterministic.
-    files: ['src/sim/**/*.ts', 'src/data/**/*.ts'],
+    files: ['packages/sim/**/*.ts'],
     rules: {
       'no-restricted-imports': [
         'error',
@@ -27,19 +27,19 @@ export default tseslint.config(
           patterns: [
             {
               group: ['react', 'react-*', 'react/*'],
-              message: 'src/sim and src/data must not import React.',
+              message: '@firstfall/sim must not import React.',
             },
             {
               group: ['three', 'three/*', '@react-three/*'],
-              message: 'src/sim and src/data must not import three.',
+              message: '@firstfall/sim must not import three.',
             },
             {
               group: ['zustand', 'zustand/*'],
-              message: 'src/sim and src/data must not import zustand.',
+              message: '@firstfall/sim must not import zustand.',
             },
             {
-              group: ['**/render/**', '**/ui/**', '**/store/**'],
-              message: 'src/sim must not depend on app layers.',
+              group: ['@firstfall/*', '**/apps/**'],
+              message: '@firstfall/sim must not depend on apps or other workspace packages.',
             },
           ],
         },

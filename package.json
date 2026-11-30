@@ -6,32 +6,26 @@
   "engines": {
     "node": "^20.19.0 || >=22.12.0"
   },
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
   "scripts": {
-    "dev": "vite",
-    "build": "tsc --noEmit && vite build",
-    "preview": "vite preview",
-    "typecheck": "tsc --noEmit",
-    "test": "vitest run",
-    "test:watch": "vitest",
+    "dev": "npm run dev -w @firstfall/web",
+    "build": "npm run build -w @firstfall/web",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm run test -w @firstfall/sim -w @firstfall/protocol && npm run test:server",
     "lint": "eslint .",
-    "format": "prettier --write ."
-  },
-  "dependencies": {
-    "@react-three/drei": "^10.7.9",
-    "@react-three/fiber": "^9.8.2",
-    "idb-keyval": "^6.3.0",
-    "react": "^19.3.1",
-    "react-dom": "^19.3.1",
-    "three": "^0.187.0",
-    "zustand": "^5.1.0"
+    "format": "prettier --write .",
+    "test:server": "docker compose exec server npm test -w @firstfall/server",
+    "db:generate": "npm run db:generate -w @firstfall/server",
+    "backend:up": "docker compose up -d --build",
+    "backend:down": "docker compose down",
+    "backend:logs": "docker compose logs -f server"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@types/node": "^26.6.11",
-    "@types/react": "^19.3.3",
-    "@types/react-dom": "^19.3.0",
-    "@types/three": "^0.187.0",
-    "@vitejs/plugin-react": "^6.3.0",
     "eslint": "^10.16.0",
     "eslint-config-prettier": "^10.1.9",
     "eslint-plugin-react-hooks": "^7.1.1",
@@ -40,7 +34,6 @@
     "prettier": "^3.10.1",
     "typescript": "^6.0.3",
     "typescript-eslint": "^8.74.0",
-    "vite": "^8.4.0",
     "vitest": "^5.1.2"
   }
 }

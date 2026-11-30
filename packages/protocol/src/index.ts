@@ -1,0 +1,89 @@
+/**
+ * Wire contract between the web client and the API server.
+ * Runtime validation (zod) lives here, not in @firstfall/sim, so the simulation stays dependency-free.
+ */
+import type { GameAction } from '@firstfall/sim/actions';
+import { DISTRICT_IDS } from '@firstfall/sim/data/districts';
+import { UNITS } from '@firstfall/sim/data/units';
+import type { DistrictId, GameState, UnitTypeId } from '@firstfall/sim/types';
+import { z } from 'zod';
+
+const UNIT_TYPE_IDS = Object.keys(UNITS) as [UnitTypeId, ...UnitTypeId[]];
+const id = z.string().min(1).max(64);
+
+export const HexCoordSchema = z.object({ q: z.number().int(), r: z.number().int() });
+
+export const GameActionSchema = z.discriminatedUnion('type', [
+  z.object({
+    type: z.literal('buildDistrict'),
+    planetId: id,
+    at: HexCoordSchema,
+    district: z.enum(DISTRICT_IDS as [DistrictId, ...DistrictId[]]),
+  }),
+  z.object({ type: z.literal('trainUnit'), cityId: id, unit: z.enum(UNIT_TYPE_IDS) }),
+  z.object({ type: z.literal('moveUnit'), unitId: id, to: HexCoordSchema }),
+  z.object({ type: z.literal('attack'), unitId: id, target: HexCoordSchema }),
+  z.object({ type: z.literal('endTurn') }),
+]);
+
+// Compile-time guarantee that the schema and the sim type describe exactly the same actions.
+type Parsed = z.output<typeof GameActionSchema>;
+type Exact<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
+const actionSchemaMatchesSim: Exact<Parsed, GameAction> = true;
+void actionSchemaMatchesSim;
+
+export const MAX_ACTIONS_PER_REQUEST = 200;
+
+export const CreateGameBodySchema = z.object({
+  name: z.string().trim().min(1).max(60).optional(),
+  seed: z.string().trim().min(1).max(64).optional(),
+});
+export type CreateGameBody = z.infer<typeof CreateGameBodySchema>;
+
+export const PostActionsBodySchema = z.object({
+  /** Number of actions the client believes the server has applied (optimistic concurrency). */
+  expectedSeq: z.number().int().min(0),
+  actions: z.array(GameActionSchema).min(1).max(MAX_ACTIONS_PER_REQUEST),
+});
+export type PostActionsBody = z.infer<typeof PostActionsBodySchema>;
+
+export const GameIdParamsSchema = z.object({ id: z.uuid() });
+
+export interface GameSummary {
+  id: string;
+  name: string;
+  seed: string;
+  turn: number;
+  seq: number;
+  simVersion: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface GameDetail {
+  game: GameSummary;
+  state: GameState;
+}
+
+export interface PostActionsResponse {
+  seq: number;
+  state: GameState;
+}
+
+export type ApiErrorCode =
+  | 'bad_request'
+  | 'unauthorized'
+  | 'not_found'
+  | 'seq_conflict'
+  | 'action_rejected'
+  | 'sim_version_mismatch'
+  | 'internal';
+
+export interface ApiError {
+  error: string;
+  code: ApiErrorCode;
+  /** For action_rejected: index of the rejected action within the request. */
+  failedAt?: number;
+  /** For seq_conflict: the server's current seq. */
+  seq?: number;
+}

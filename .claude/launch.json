@@ -4,8 +4,8 @@
     {
       "name": "firstfall-dev",
       "runtimeExecutable": "npm",
-      "runtimeArgs": ["run", "dev", "--", "--port", "5173", "--strictPort"],
-      "port": 5173
+      "runtimeArgs": ["run", "dev", "-w", "@firstfall/web", "--", "--port", "5174", "--strictPort"],
+      "port": 5174
     }
   ]
 }
