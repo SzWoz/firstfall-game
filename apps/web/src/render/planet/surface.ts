@@ -1,6 +1,6 @@
 /**
  * The continuous planet surface the globe shows, derived only from the map's per-cell data
- * (terrain, elevation, river) plus purely visual detail noise seeded by `map.detailSeed`.
+ * (terrain, elevation) plus purely visual detail noise seeded by `map.detailSeed`.
  * Editing a tile therefore edits the planet. Nothing here affects gameplay.
  *
  * Height and color at any direction are a smooth kernel-weighted blend of the nearest cell and
@@ -120,18 +120,8 @@ export function createSurface(map: PlanetMap): PlanetSurface {
     mountain[c] = t.terrain === 'mountains' || (t.terrain === 'snow' && e >= 0.45) ? 1 : 0;
     hill[c] = t.terrain === 'hills' ? 1 : 0;
     flatness[c] = t.terrain === 'plains' || t.terrain === 'swamp' || t.terrain === 'sand' ? 1 : 0;
-    paintsLand[c] = isWater(t.terrain) && t.river === undefined ? 0 : 1;
-    if (t.river !== undefined) {
-      // A river runs through land: show the land around it (the river itself is a ribbon).
-      const around = (grid.neighbors[c] as CellId[])
-        .map((nb) => tiles[nb] as Tile)
-        .filter((nt) => !isWater(nt.terrain));
-      const col = new Color(0, 0, 0);
-      for (const nt of around) col.add(landColor(nt));
-      for (const nt of around) paint(c, nt, 1 / around.length);
-      if (around.length === 0) paint(c, t, 1);
-      colors.push(around.length > 0 ? col.multiplyScalar(1 / around.length) : landColor(t));
-    } else if (t.terrain === 'snow' && e >= 0.45) {
+    paintsLand[c] = isWater(t.terrain) ? 0 : 1;
+    if (t.terrain === 'snow' && e >= 0.45) {
       // Snowy peaks: rock with snow; the shader adds snow by altitude and slope on top.
       colors.push(landColor(t).lerp(ROCK, 0.45));
       addWeight(c, SNOW_SET, 0.55);

@@ -11,7 +11,8 @@ export interface TerrainDef {
 }
 
 /**
- * Deep water is oceans and seas, shallow water is rivers and lakes. Both are impassable.
+ * Deep water is oceans and seas, shallow water is lakes. Both are
+ * impassable. Rivers are not terrain: they are polylines in `PlanetMap.rivers`.
  * `color` is the biome's ground color as seen from orbit (the globe blends these).
  */
 export const TERRAIN: Record<TerrainId, TerrainDef> = {

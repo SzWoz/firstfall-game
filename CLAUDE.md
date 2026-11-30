@@ -103,8 +103,8 @@ In dev builds, the web store is exposed as `window.__firstfall` (`getState()`, `
       rivers, atmosphere) with the cell grid, territory and highlights draped over it. Orbit camera
       around the globe; it tilts towards the horizon when zoomed in. Clicks raycast the globe and
       map the hit direction to a cell. Only planets with `playable: true` have a `map`.
-      The globe is derived only from tile data (`terrain`, `elevation`, `river`) plus visual detail
-      noise seeded by `map.detailSeed` (`render/planet/surface.ts`), so editing tiles edits the
+      The globe is derived only from tile data (`terrain`, `elevation`) and the river polylines in
+      `map.rivers`, plus visual detail noise seeded by `map.detailSeed` (`render/planet/surface.ts`), so editing tiles edits the
       planet. Gameplay never reads the rendered surface.
 11. **Graphics:** the planet aims for a realistic look (smooth relief, biome blending, per-pixel
     rock / snow / micro relief in `render/planet/terrainMaterial.ts`). The ground uses CC0 Poly
@@ -122,7 +122,8 @@ packages/sim/src/
   grid.ts       geodesic sphere grid: CellId, neighbors, distance, corners (+ grid.test.ts)
   rng.ts        seeded RNG (+ rng.test.ts)
   noise.ts      seeded 3D gradient / fractal / ridged noise (hash-based, also used by render)
-  mapgen.ts     star system + planet surface generation (elevation, ranges, biomes, rivers)
+  mapgen.ts     star system + planet surface generation (sub-cell sampling, ranges, biomes)
+  rivers.ts     river polylines traced on a fine internal lattice (priority flood, flow)
   newGame.ts    createNewGame(seed), CURRENT_SAVE_VERSION
   queries.ts    read-only helpers: territory, income, unit cap, lookups, formatYear
   commands.ts   Command union, applyCommand, buildDistrictError (+ commands.test.ts)
@@ -183,22 +184,33 @@ Every error body has the `ApiError` shape `{ error, code, failedAt?, seq? }`.
   be built on any undeveloped tile inside the territory or directly next to it. It costs materials
   and must stand on allowed terrain.
 - Terrain (`TerrainId`, defined in `sim/data/terrain.ts`): `deepWater` (oceans and seas), `water`
-  (shallow: rivers and small lakes), `sand` (beaches, deserts), `plains`, `forest`, `hills`,
+  (shallow: small lakes), `sand` (beaches, deserts), `plains`, `forest`, `hills`,
   `mountains`, `snow` (polar caps and snowy peaks), `swamp`, `alienNest`. Move cost / defense bonus:
   sand and plains 1/+0, swamp 2/+0, forest and hills 2/+1, mountains 3/+2, snow 3/+1. Districts by
   terrain: habitat on plains/forest/sand/hills, farm on plains/forest, mine on hills/mountains,
   barracks on plains/sand.
 - Planet generation (`sim/mapgen.ts`, knobs in `sim/data/planetgen.ts`, seeded): a continuous
-  field on the sphere is sampled at every cell center. Elevation = spherical continent caps
-  (one main continent, 1–3 secondary, a few islands) on domain-warped fractal noise; ~55% of
-  cells are below sea level (`deepWater`). Ridged noise along the warped crests forms mountain
-  ranges (chains of `mountains`) with `hills` around them. Temperature falls with |latitude| and
-  altitude (polar `snow` caps, snowy peaks). Moisture (noise + distance to water) picks forest /
-  plains / swamp / desert, then a majority filter smooths lowland biomes; warm low coasts get
-  beaches. Small enclosed water bodies are lakes (`water`). Rivers: a priority flood from the sea
-  gives every land cell a downstream neighbor; cells draining the largest rain-weighted area
-  become river cells (`water`, `tile.river` = downstream cell) that always reach a lake or the
-  sea. Each tile also stores `elevation` (sea floor < 0 < land, mountains highest) for the globe.
+  field on the sphere (elevation, ridges, temperature, moisture) is sampled at 13 points inside
+  every cell (center plus points part-way to each corner and edge midpoint; 11 for pentagons).
+  Each sample is classified on its own, then merged into the cell's single terrain by area share
+  (`PLANETGEN.subcell`): water if at least half of it is below sea level, mountains if half its
+  land is mountain, hills if half is upland or a fifth is mountain (range flanks), foothills next
+  to ranges; the lowland biome is the one covering most of the cell. Elevation = spherical
+  continent caps (one main continent, 1–3 secondary, a few islands) on domain-warped fractal
+  noise; ~55% of the area is below sea level (`deepWater`). Ridged noise along the warped crests
+  forms mountain ranges (chains of `mountains`) with `hills` around them. Temperature falls with
+  |latitude| and altitude (polar `snow` caps, snowy peaks). Moisture (noise + distance to water)
+  picks forest / plains / swamp / desert, then a majority filter smooths lowland biomes; warm low
+  coasts get beaches. Small enclosed water bodies are lakes (`water`). Each tile stores
+  `elevation` (sea floor < 0 < land, mountains highest) from its samples, for the globe.
+  Rivers (`sim/rivers.ts`) don't follow cells: on a finer internal geodesic lattice (frequency 48,
+  never stored) a priority flood over the continuous surface height gives every land node a
+  downstream neighbor; rain-weighted flow (more rain up high) accumulates, the highest-flow nodes
+  become rivers, extended upstream into their headwaters; small or purely lowland systems are
+  dropped. The trees become smoothed, gently meandering polylines in `map.rivers` (`River`:
+  `path`, `width` growing downstream, `elevation` falling downstream); tributaries end exactly
+  on a point of the river they join, main stems inside a sea or lake cell. Cells a river crosses
+  get `tile.hasRiver` but keep their land terrain; rivers have no gameplay effect.
   Thresholds are percentiles, so every seed gets a similar mix. The city starts on plains away
   from the poles, with passable neighbors, forest and hills/mountains nearby, and at least 15% of
   the planet reachable by land. Nests go on reachable plains/forest/swamp far enough away.
@@ -252,8 +264,8 @@ Every error body has the `ApiError` shape `{ error, code, failedAt?, seq? }`.
 
 - Generator tuning (grid size, water share, mountain/hill shares, ridge shape, biomes, rivers,
   start rules) lives in `sim/data/planetgen.ts`. It changes maps: bump `SIM_VERSION`.
-- Everything the globe shows comes from tiles: changing a tile's `terrain`, `elevation` or
-  `river` (by a future command or tool) changes the rendered planet; the globe is rebuilt when
+- Everything the globe shows comes from tiles and `map.rivers`: changing a tile's `terrain` or
+  `elevation` (by a future command or tool) changes the rendered planet; the globe is rebuilt when
   that signature changes. Biome ground colors are `TERRAIN[id].color`.
 - Purely visual tuning (relief exaggeration, detail noise, snow line, rock, lighting, ocean)
   lives in `apps/web/src/render/planet/` and needs no version bump.

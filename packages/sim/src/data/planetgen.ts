@@ -40,8 +40,51 @@ export const PLANETGEN = {
   polarTemp: 0.12,
   snowPeakTemp: 0.45,
 
-  /** Share of land cells that carry rivers (picked by drainage area). */
-  riverShare: 0.035,
+  /**
+   * Sub-cell sampling: the continuous field is sampled at the cell center plus one point part-way
+   * towards every corner and every edge midpoint (13 samples per hexagon, 11 per pentagon), all
+   * equally weighted. Each sample is classified on its own and the results are merged per cell.
+   */
+  subcell: {
+    /** How far towards a corner / edge midpoint the outer samples sit (0 = center, 1 = on it). */
+    reach: 0.6,
+    /** A cell is water when at least this share of its samples is below sea level. */
+    waterCover: 0.5,
+    /** Mountains when at least this share of the cell's land is mountain. */
+    mountainCover: 0.5,
+    /** Hills when at least this share of the land is upland (hill or mountain)... */
+    hillCover: 0.5,
+    /** ...or at least this share is mountain (a range flank: mountain mixed with lowland). */
+    mixedMountainCover: 0.2,
+    /** Foothills: a lowland cell next to mountains with this share of near-hill ground. */
+    foothillCover: 0.5,
+  },
+
+  /**
+   * Rivers are traced on a finer internal geodesic lattice (never stored): priority-flood
+   * drainage over the continuous surface height, rain-weighted flow accumulation, then the
+   * highest-flow nodes become river polylines that are smoothed and given gentle meanders.
+   */
+  rivers: {
+    /** Frequency of the internal lattice; a multiple of gridFrequency keeps it aligned. */
+    latticeFrequency: 48,
+    /** Share of land lattice nodes that carry a river (picked by accumulated flow). */
+    share: 0.05,
+    /** Headwaters: rivers extend upstream while the flow stays above this share of the cut-off. */
+    headwaterFlow: 0.35,
+    /** Max lattice steps a river extends upstream as headwater. */
+    headwaterSteps: 6,
+    /** River systems with fewer lattice nodes, or a source lower than this height, are dropped. */
+    minNodes: 8,
+    minSourceHeight: 0.12,
+    /** Rain grows with height (orographic rain): rain *= 1 + orographic * height. */
+    orographic: 2,
+    /** Smoothing passes of a [1/4, 1/2, 1/4] filter over the polyline. */
+    smoothing: 2,
+    /** Meander amplitude in lattice spacings, and meander noise frequency. */
+    meander: 0.35,
+    meanderFrequency: 9,
+  },
   /** Water bodies of at most this many cells are lakes (shallow water), larger ones are seas. */
   maxLakeSize: 6,
 

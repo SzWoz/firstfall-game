@@ -19,8 +19,8 @@ import { UnitMesh } from './UnitMesh';
 
 /** Everything the globe's look depends on; districts and units don't change the ground. */
 function surfaceSignature(map: PlanetMap): string {
-  return `${map.frequency}:${map.detailSeed}:${map.tiles
-    .map((t) => `${t.terrain}${t.elevation}${t.river ?? ''}`)
+  return `${map.frequency}:${map.detailSeed}:${map.rivers.length}:${map.tiles
+    .map((t) => `${t.terrain}${t.elevation}`)
     .join('|')}`;
 }
 
