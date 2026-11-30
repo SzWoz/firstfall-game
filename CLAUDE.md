@@ -11,6 +11,8 @@ mechanics) unless it was requested.
 
 ## Commands
 
+Requires Node `^20.19.0 || >=22.12.0` (see `.nvmrc` / `engines`, required by Vite 8).
+
 ```bash
 npm run dev        # Vite dev server (http://localhost:5173)
 npm run typecheck  # tsc --noEmit (strict)
