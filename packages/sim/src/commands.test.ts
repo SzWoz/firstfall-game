@@ -45,6 +45,7 @@ describe('applyCommand', () => {
       const at = hexAdd(hexAdd(cityPos(s), E), E); // distance 2: adjacent to territory
       const before = getTerritory(s, TEST_PLANET);
       expect(before.has(hexKey(at))).toBe(false);
+      setTerrain(s, at, 'hills');
       const r = build(s, at, 'mine');
       expect(r.ok).toBe(true);
       expect(r.state.resources.materials).toBe(100 - DISTRICTS.mine.cost);

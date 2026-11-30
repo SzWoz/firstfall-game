@@ -39,6 +39,7 @@ describe('endTurn', () => {
       at: hexAdd(cityPos(s), E),
       district: 'farm',
     }).state;
+    setTerrain(s, hexAdd(cityPos(s), hex(-1, 0)), 'hills');
     s = applyCommand(s, {
       type: 'buildDistrict',
       planetId: TEST_PLANET,

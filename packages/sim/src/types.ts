@@ -8,7 +8,17 @@ import type { RngState } from './rng';
 export type ResourceType = 'food' | 'materials' | 'energy';
 export type Resources = Record<ResourceType, number>;
 
-export type TerrainId = 'plains' | 'forest' | 'mountains' | 'water' | 'alienNest';
+export type TerrainId =
+  | 'deepWater'
+  | 'water'
+  | 'sand'
+  | 'plains'
+  | 'forest'
+  | 'hills'
+  | 'mountains'
+  | 'snow'
+  | 'swamp'
+  | 'alienNest';
 export type DistrictId = 'habitat' | 'farm' | 'mine' | 'barracks';
 export type UnitTypeId = 'marine' | 'crawler';
 export type Owner = 'player' | 'fauna';

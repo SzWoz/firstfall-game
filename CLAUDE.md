@@ -161,7 +161,23 @@ Every error body has the `ApiError` shape `{ error, code, failedAt?, seq? }`.
 - Territory = every tile the city owns (center and districts) plus their neighbors. A district can
   be built on any undeveloped tile inside the territory or directly next to it. It costs materials
   and must stand on allowed terrain.
-- Units: one per tile. Water and nests are impassable. Moving costs the terrain's `moveCost`. A
+- Terrain (`TerrainId`, defined in `sim/data/terrain.ts`): `deepWater` (open ocean), `water`
+  (shallow coastal water and lakes), `sand` (beaches, deserts), `plains`, `forest`, `hills`,
+  `mountains`, `snow` (polar caps and snowy peaks), `swamp`, `alienNest`. Move cost / defense bonus:
+  sand and plains 1/+0, swamp 2/+0, forest and hills 2/+1, mountains 3/+2, snow 3/+1. Districts by
+  terrain: habitat on plains/forest/sand/hills, farm on plains/forest, mine on hills/mountains,
+  barracks on plains/sand.
+- Planet generation (`sim/mapgen.ts`, 30x20, seeded): an Earth-like map. Elevation is fractal noise
+  plus a domain-warped continent mask (one large main continent, 1–2 smaller ones, 2–4 islands);
+  ~40% of tiles are below sea level. Water within one tile of land (and lakes) is shallow `water`,
+  the rest `deepWater`. Ridged noise forms mountain ranges with hills around them. Temperature
+  falls towards the top/bottom rows and with altitude (polar `snow` caps, snowy peaks). Moisture
+  (noise + distance to water) picks forest / plains / swamp / desert sand, then a majority filter
+  smooths the lowland biomes into regions; warm low coasts get sandy beaches. Thresholds are
+  percentiles, so every seed gets a similar mix. The city starts on plains away from edges and
+  poles, with passable neighbors, forest and hills/mountains nearby, and at least 30% of the map
+  reachable by land. Nests go on reachable plains/forest/swamp far enough from the city.
+- Units: one per tile. Both water types and nests are impassable. Moving costs the terrain's `moveCost`. A
   newly trained unit can act from the next turn. An attack targets an adjacent enemy or nest and
   ends the unit's movement.
 - Damage = `round(atk² / (atk + def) * damageScale) + rand(-1..1)`, minimum 1. Defense includes the
