@@ -1,10 +1,9 @@
 import { BALANCE } from './data/balance';
-import { hexKey } from './hex';
 import { generatePlanetMap, generateStarSystem } from './mapgen';
 import { seedFrom } from './rng';
 import type { GameState, Planet, Tile } from './types';
 
-export const CURRENT_SAVE_VERSION = 1 as const;
+export const CURRENT_SAVE_VERSION = 2 as const;
 
 export function createNewGame(seed: string): GameState {
   const rng = { rngState: seedFrom(seed) };
@@ -14,7 +13,7 @@ export function createNewGame(seed: string): GameState {
   planet.map = map;
 
   const cityId = 'city-1';
-  (map.tiles[hexKey(start)] as Tile).ownerCityId = cityId;
+  (map.tiles[start] as Tile).ownerCityId = cityId;
 
   return {
     version: CURRENT_SAVE_VERSION,

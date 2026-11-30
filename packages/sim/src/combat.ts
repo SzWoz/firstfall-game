@@ -7,7 +7,6 @@ import { BALANCE } from './data/balance';
 import { TERRAIN } from './data/terrain';
 import { UNITS } from './data/units';
 import { pushLog } from './draft';
-import { hexKey } from './hex';
 import { getMap } from './queries';
 import { randomInt, type RngHolder } from './rng';
 import type { GameState, Tile, Unit } from './types';
@@ -22,7 +21,7 @@ export function rollDamage(rng: RngHolder, attack: number, defense: number): num
 }
 
 export function unitDefense(state: GameState, unit: Unit): number {
-  const tile = getMap(state, unit.planetId)?.tiles[hexKey(unit.pos)];
+  const tile = getMap(state, unit.planetId)?.tiles[unit.pos];
   return UNITS[unit.type].defense + (tile ? TERRAIN[tile.terrain].defenseBonus : 0);
 }
 

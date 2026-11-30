@@ -1,10 +1,10 @@
 import type { GameSummary } from '@firstfall/protocol';
 import { applyAction, replay, type GameAction } from '@firstfall/sim/actions';
 import type { Command } from '@firstfall/sim/commands';
-import { areNeighbors, hexEquals, hexKey, type HexCoord } from '@firstfall/sim/hex';
+import type { CellId } from '@firstfall/sim/grid';
 import { reachableTiles } from '@firstfall/sim/movement';
 import { createNewGame } from '@firstfall/sim/newGame';
-import { getMap, unitAt } from '@firstfall/sim/queries';
+import { getMap, neighborsOf, unitAt } from '@firstfall/sim/queries';
 import type { DistrictId, GameState } from '@firstfall/sim/types';
 import { create } from 'zustand';
 import { ApiRequestError, api, type SessionUser } from '../api/client';
@@ -12,7 +12,7 @@ import { loadGame, saveGame } from './persistence';
 
 export type View = 'menu' | 'system' | 'planet';
 
-export type Selection = { kind: 'tile'; at: HexCoord } | { kind: 'unit'; unitId: string } | null;
+export type Selection = { kind: 'tile'; at: CellId } | { kind: 'unit'; unitId: string } | null;
 
 /**
  * local: guest game saved to IndexedDB.
@@ -72,7 +72,7 @@ interface GameStore {
   openSystem: () => void;
   backToMenu: () => void;
   setBuildMode: (d: DistrictId | null) => void;
-  clickTile: (at: HexCoord) => void;
+  clickTile: (at: CellId) => void;
   clearSelection: () => void;
   showMessage: (text: string, kind?: 'error' | 'info') => void;
   clearMessage: () => void;
@@ -377,14 +377,15 @@ export const useGameStore = create<GameStore>((set, get) => {
       const occupant = unitAt(game, activePlanetId, at);
       if (selection?.kind === 'unit') {
         const unit = game.units[selection.unitId];
-        if (unit && unit.owner === 'player' && !hexEquals(unit.pos, at)) {
-          const tile = getMap(game, activePlanetId)?.tiles[hexKey(at)];
+        const map = getMap(game, activePlanetId);
+        if (map && unit && unit.owner === 'player' && unit.pos !== at) {
+          const tile = map.tiles[at];
           const hostile = (occupant && occupant.owner !== 'player') || Boolean(tile?.nest);
-          if (hostile && areNeighbors(unit.pos, at)) {
+          if (hostile && neighborsOf(map, unit.pos).includes(at)) {
             dispatch({ type: 'attack', unitId: unit.id, target: at });
             return;
           }
-          if (!occupant && reachableTiles(game, unit)[hexKey(at)] !== undefined) {
+          if (!occupant && reachableTiles(game, unit).has(at)) {
             dispatch({ type: 'moveUnit', unitId: unit.id, to: at });
             return;
           }

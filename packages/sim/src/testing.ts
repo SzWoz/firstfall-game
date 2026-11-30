@@ -1,27 +1,32 @@
 /** Test fixtures: small hand-built states so tests don't depend on procedural generation. */
-import { hexKey, offsetToAxial, type HexCoord } from './hex';
+import {
+  cellAtDirection,
+  cellCenter,
+  cellDistance,
+  cellNeighbors,
+  getGrid,
+  type CellId,
+} from './grid';
 import type { GameState, TerrainId, Tile, Unit, UnitTypeId } from './types';
 import { UNITS } from './data/units';
 
 export const TEST_PLANET = 'planet-test';
 export const TEST_CITY = 'city-1';
+/** 10 * 5^2 + 2 = 252 cells: small, but every cell used in tests is a hexagon. */
+export const TEST_FREQUENCY = 5;
 
-export function makeTestState(
-  opts: { width?: number; height?: number; seed?: number } = {},
-): GameState {
-  const width = opts.width ?? 9;
-  const height = opts.height ?? 9;
-  const tiles: Record<string, Tile> = {};
-  for (let row = 0; row < height; row++) {
-    for (let col = 0; col < width; col++) {
-      const coord = offsetToAxial({ col, row });
-      tiles[hexKey(coord)] = { coord, terrain: 'plains' };
-    }
+/** An all-plains sphere with the city on the equator (a hexagon cell). */
+export function makeTestState(opts: { frequency?: number; seed?: number } = {}): GameState {
+  const frequency = opts.frequency ?? TEST_FREQUENCY;
+  const grid = getGrid(frequency);
+  const tiles: Tile[] = [];
+  for (let cell = 0; cell < grid.cellCount; cell++) {
+    tiles.push({ cell, terrain: 'plains', elevation: 0.1 });
   }
-  const cityPos = offsetToAxial({ col: Math.floor(width / 2), row: Math.floor(height / 2) });
-  (tiles[hexKey(cityPos)] as Tile).ownerCityId = TEST_CITY;
+  const cityPos = cellAtDirection(grid, 0.3, 0.05, 1);
+  (tiles[cityPos] as Tile).ownerCityId = TEST_CITY;
   return {
-    version: 1,
+    version: 2,
     seed: 'test',
     rngState: opts.seed ?? 1234,
     turn: 1,
@@ -40,7 +45,7 @@ export function makeTestState(
           radius: 1,
           color: '#0f0',
           playable: true,
-          map: { width, height, tiles },
+          map: { frequency, detailSeed: 1, tiles },
         },
       ],
     },
@@ -53,12 +58,56 @@ export function makeTestState(
   };
 }
 
-export function cityPos(state: GameState): HexCoord {
-  return (state.cities[0] as { pos: HexCoord }).pos;
+export function testGrid(state: GameState) {
+  return getGrid(state.system.planets[0]?.map?.frequency ?? TEST_FREQUENCY);
 }
 
-export function setTerrain(state: GameState, at: HexCoord, terrain: TerrainId): Tile {
-  const tile = state.system.planets[0]?.map?.tiles[hexKey(at)];
+export function cityPos(state: GameState): CellId {
+  return (state.cities[0] as { pos: CellId }).pos;
+}
+
+export function neighbors(state: GameState, at: CellId): readonly CellId[] {
+  return cellNeighbors(testGrid(state), at);
+}
+
+export function distance(state: GameState, a: CellId, b: CellId): number {
+  return cellDistance(testGrid(state), a, b);
+}
+
+/**
+ * A roughly straight line of cells starting at `from`: line[k] is exactly k steps away from
+ * `from`. `dir` picks the first step (index into from's neighbors). Each next cell continues
+ * as straight as possible (furthest along the initial heading).
+ */
+export function line(state: GameState, from: CellId, length: number, dir = 0): CellId[] {
+  const grid = testGrid(state);
+  const out = [from];
+  const first = cellNeighbors(grid, from)[dir] as CellId;
+  const [ox, oy, oz] = cellCenter(grid, from);
+  const [fx, fy, fz] = cellCenter(grid, first);
+  const h = [fx - ox, fy - oy, fz - oz];
+  let cur = from;
+  for (let k = 1; k <= length; k++) {
+    const options = cellNeighbors(grid, cur).filter((n) => cellDistance(grid, from, n) === k);
+    let best = options[0] as CellId;
+    let bestScore = -Infinity;
+    for (const n of options) {
+      const [x, y, z] = cellCenter(grid, n);
+      const score =
+        (x - ox) * (h[0] as number) + (y - oy) * (h[1] as number) + (z - oz) * (h[2] as number);
+      if (score > bestScore) {
+        bestScore = score;
+        best = n;
+      }
+    }
+    out.push(best);
+    cur = best;
+  }
+  return out;
+}
+
+export function setTerrain(state: GameState, at: CellId, terrain: TerrainId): Tile {
+  const tile = state.system.planets[0]?.map?.tiles[at];
   if (!tile) throw new Error('setTerrain: no tile');
   tile.terrain = terrain;
   if (terrain === 'alienNest') tile.nest = { hp: 15 };
@@ -68,7 +117,7 @@ export function setTerrain(state: GameState, at: HexCoord, terrain: TerrainId): 
 export function addUnit(
   state: GameState,
   type: UnitTypeId,
-  pos: HexCoord,
+  pos: CellId,
   overrides: Partial<Unit> = {},
 ): Unit {
   const def = UNITS[type];
@@ -88,8 +137,8 @@ export function addUnit(
   return unit;
 }
 
-export function tileAt(state: GameState, at: HexCoord): Tile {
-  const t = state.system.planets[0]?.map?.tiles[hexKey(at)];
+export function tileAt(state: GameState, at: CellId): Tile {
+  const t = state.system.planets[0]?.map?.tiles[at];
   if (!t) throw new Error('tileAt: no tile');
   return t;
 }

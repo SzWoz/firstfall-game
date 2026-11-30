@@ -2,7 +2,7 @@
  * GameState and all types stored in it. Everything here must be plain,
  * JSON-serializable data: no classes, no functions, no Map/Set, no undefined-only semantics.
  */
-import type { HexCoord, HexKey } from './hex';
+import type { CellId } from './grid';
 import type { RngState } from './rng';
 
 export type ResourceType = 'food' | 'materials' | 'energy';
@@ -28,8 +28,16 @@ export interface NestState {
 }
 
 export interface Tile {
-  coord: HexCoord;
+  /** Equal to this tile's index in `PlanetMap.tiles`. */
+  cell: CellId;
   terrain: TerrainId;
+  /**
+   * Surface height: 0 is sea level, land is (0, 1], sea floor is [-1, 0). Drives the rendered
+   * relief; gameplay reads `terrain`.
+   */
+  elevation: number;
+  /** River tiles only: the cell the river flows into (another river tile or the sea). */
+  river?: CellId;
   /** City id owning this tile's city center or district. */
   ownerCityId?: string;
   district?: DistrictId;
@@ -37,10 +45,17 @@ export interface Tile {
   nest?: NestState;
 }
 
+/**
+ * A planet surface: a geodesic grid (see grid.ts) plus per-cell data. Everything the globe shows
+ * (relief, biomes, rivers) is derived from `tiles`, so editing a tile edits the planet.
+ */
 export interface PlanetMap {
-  width: number;
-  height: number;
-  tiles: Record<HexKey, Tile>;
+  /** Grid subdivision frequency; the map has 10 * frequency^2 + 2 cells. */
+  frequency: number;
+  /** Seed for purely visual surface detail (rock ridges, bumps, color variation). */
+  detailSeed: number;
+  /** Indexed by CellId. */
+  tiles: Tile[];
 }
 
 export type PlanetKind = 'rocky' | 'ice' | 'gas' | 'lava';
@@ -71,7 +86,7 @@ export interface City {
   id: string;
   name: string;
   planetId: string;
-  pos: HexCoord;
+  pos: CellId;
 }
 
 export interface Unit {
@@ -79,12 +94,12 @@ export interface Unit {
   type: UnitTypeId;
   owner: Owner;
   planetId: string;
-  pos: HexCoord;
+  pos: CellId;
   hp: number;
   movesLeft: number;
   hasAttacked: boolean;
   /** Fauna only: key of the nest tile that spawned it. */
-  homeNest?: HexKey;
+  homeNest?: CellId;
 }
 
 export interface LogEntry {
@@ -97,7 +112,7 @@ export interface Milestones {
 }
 
 export interface GameState {
-  version: 1;
+  version: 2;
   seed: string;
   rngState: RngState;
   turn: number;
