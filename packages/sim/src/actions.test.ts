@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { applyAction, replay, replayFromSeed, type GameAction } from './actions';
-import { hexNeighbors } from './hex';
+import { cellNeighbors, getGrid } from './grid';
 import { createNewGame } from './newGame';
 import type { GameState } from './types';
 
@@ -19,7 +19,9 @@ function playOpening(seed: string): { actions: GameAction[]; final: GameState } 
   const city = state.cities[0];
   if (!city) throw new Error('no city');
   const planetId = state.startPlanetId;
-  for (const n of hexNeighbors(city.pos)) {
+  const freq = state.system.planets.find((p) => p.id === planetId)?.map?.frequency ?? 1;
+  const grid = getGrid(freq);
+  for (const n of cellNeighbors(grid, city.pos)) {
     if (tryAction({ type: 'buildDistrict', planetId, at: n, district: 'barracks' })) break;
   }
   tryAction({ type: 'trainUnit', cityId: city.id, unit: 'marine' });
@@ -27,7 +29,7 @@ function playOpening(seed: string): { actions: GameAction[]; final: GameState } 
     tryAction({ type: 'endTurn' });
     const marine = Object.values(state.units).find((u) => u.owner === 'player');
     if (marine) {
-      for (const n of hexNeighbors(marine.pos)) {
+      for (const n of cellNeighbors(grid, marine.pos)) {
         if (tryAction({ type: 'moveUnit', unitId: marine.id, to: n })) break;
       }
     }

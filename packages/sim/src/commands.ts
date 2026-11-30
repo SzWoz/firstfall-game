@@ -6,7 +6,7 @@ import { DISTRICTS } from './data/districts';
 import { UNITS } from './data/units';
 import { resolveNestAttack, resolveUnitAttack } from './combat';
 import { allocId, cloneState, pushLog } from './draft';
-import { areNeighbors, hexKey, hexNeighbors, type HexCoord } from './hex';
+import { isCell, type CellId } from './grid';
 import { reachableTiles } from './movement';
 import {
   addResources,
@@ -15,7 +15,9 @@ import {
   getCity,
   getMap,
   isInBuildRange,
+  gridOf,
   isPassable,
+  neighborsOf,
   ownedTiles,
   playerUnitCap,
   playerUnitCount,
@@ -24,10 +26,10 @@ import {
 import type { City, DistrictId, GameState, Tile, UnitTypeId } from './types';
 
 export type Command =
-  | { type: 'buildDistrict'; planetId: string; at: HexCoord; district: DistrictId }
+  | { type: 'buildDistrict'; planetId: string; at: CellId; district: DistrictId }
   | { type: 'trainUnit'; cityId: string; unit: UnitTypeId }
-  | { type: 'moveUnit'; unitId: string; to: HexCoord }
-  | { type: 'attack'; unitId: string; target: HexCoord };
+  | { type: 'moveUnit'; unitId: string; to: CellId }
+  | { type: 'attack'; unitId: string; target: CellId };
 
 export type CommandResult =
   { ok: true; state: GameState } | { ok: false; state: GameState; error: string };
@@ -43,7 +45,7 @@ export function buildDistrictError(
   if (!def) return 'Unknown district type.';
   const map = getMap(state, cmd.planetId);
   if (!map) return 'This planet has no surface map.';
-  const tile = map.tiles[hexKey(cmd.at)];
+  const tile = isCell(gridOf(map), cmd.at) ? map.tiles[cmd.at] : undefined;
   if (!tile) return 'Tile is off the map.';
   if (tile.ownerCityId) return 'Tile is already developed.';
   if (!def.allowedTerrain.includes(tile.terrain))
@@ -61,7 +63,7 @@ const buildDistrict: Handler<Extract<Command, { type: 'buildDistrict' }>> = (dra
   const error = buildDistrictError(draft, cmd);
   if (error) return error;
   const def = DISTRICTS[cmd.district];
-  const tile = getMap(draft, cmd.planetId)?.tiles[hexKey(cmd.at)] as Tile;
+  const tile = getMap(draft, cmd.planetId)?.tiles[cmd.at] as Tile;
   const city = cityForBuild(draft, cmd.planetId) as City;
 
   draft.resources = addResources(draft.resources, { materials: def.cost }, -1);
@@ -86,13 +88,13 @@ function findSpawnTile(
   const candidates: Tile[] = [];
   for (const p of producers) candidates.push(p);
   for (const p of producers)
-    for (const n of hexNeighbors(p.coord)) {
-      const t = map.tiles[hexKey(n)];
+    for (const n of neighborsOf(map, p.cell)) {
+      const t = map.tiles[n];
       if (t) candidates.push(t);
     }
-  const center = map.tiles[hexKey(city.pos)];
+  const center = map.tiles[city.pos];
   if (center) candidates.push(center);
-  return candidates.find((t) => isPassable(t) && !unitAt(draft, planetId, t.coord));
+  return candidates.find((t) => isPassable(t) && !unitAt(draft, planetId, t.cell));
 }
 
 const trainUnit: Handler<Extract<Command, { type: 'trainUnit' }>> = (draft, cmd) => {
@@ -119,7 +121,7 @@ const trainUnit: Handler<Extract<Command, { type: 'trainUnit' }>> = (draft, cmd)
     type: def.id,
     owner: 'player',
     planetId: city.planetId,
-    pos: spawn.coord,
+    pos: spawn.cell,
     hp: def.maxHp,
     movesLeft: 0,
     hasAttacked: true,
@@ -131,9 +133,9 @@ const trainUnit: Handler<Extract<Command, { type: 'trainUnit' }>> = (draft, cmd)
 const moveUnit: Handler<Extract<Command, { type: 'moveUnit' }>> = (draft, cmd) => {
   const unit = draft.units[cmd.unitId];
   if (!unit || unit.owner !== 'player') return 'You can only move your own units.';
-  const cost = reachableTiles(draft, unit)[hexKey(cmd.to)];
+  const cost = reachableTiles(draft, unit).get(cmd.to);
   if (cost === undefined) return 'Destination is out of reach.';
-  unit.pos = { q: cmd.to.q, r: cmd.to.r };
+  unit.pos = cmd.to;
   unit.movesLeft -= cost;
   return undefined;
 };
@@ -142,9 +144,9 @@ const attack: Handler<Extract<Command, { type: 'attack' }>> = (draft, cmd) => {
   const unit = draft.units[cmd.unitId];
   if (!unit || unit.owner !== 'player') return 'You can only attack with your own units.';
   if (unit.hasAttacked) return 'This unit has already attacked this turn.';
-  if (!areNeighbors(unit.pos, cmd.target)) return 'Target must be adjacent.';
   const map = getMap(draft, unit.planetId);
-  const tile = map?.tiles[hexKey(cmd.target)];
+  if (!map || !neighborsOf(map, unit.pos).includes(cmd.target)) return 'Target must be adjacent.';
+  const tile = map.tiles[cmd.target];
   if (!tile) return 'Invalid target.';
   const enemy = unitAt(draft, unit.planetId, cmd.target);
   unit.hasAttacked = true;

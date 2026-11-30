@@ -2,8 +2,6 @@ import type { Resources } from '../types';
 
 /** Global tuning constants. Keep gameplay numbers here or in the other data files, not in sim code. */
 export const BALANCE = {
-  mapWidth: 30,
-  mapHeight: 20,
   nestCount: 3,
   minNestDistanceFromCity: 7,
   minNestSpacing: 5,

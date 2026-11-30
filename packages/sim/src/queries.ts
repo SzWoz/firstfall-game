@@ -3,7 +3,7 @@ import { BALANCE } from './data/balance';
 import { DISTRICTS } from './data/districts';
 import { TERRAIN } from './data/terrain';
 import { UNITS } from './data/units';
-import { hexEquals, hexKey, hexNeighbors, type HexCoord, type HexKey } from './hex';
+import { cellNeighbors, getGrid, type CellId, type SphereGrid } from './grid';
 import type { City, GameState, Planet, PlanetMap, Resources, Tile, Unit } from './types';
 
 export function getPlanet(state: GameState, planetId: string): Planet | undefined {
@@ -14,8 +14,18 @@ export function getMap(state: GameState, planetId: string): PlanetMap | undefine
   return getPlanet(state, planetId)?.map;
 }
 
-export function getTile(map: PlanetMap, at: HexCoord): Tile | undefined {
-  return map.tiles[hexKey(at)];
+/** The geodesic grid a map lives on. */
+export function gridOf(map: PlanetMap): SphereGrid {
+  return getGrid(map.frequency);
+}
+
+export function getTile(map: PlanetMap, at: CellId): Tile | undefined {
+  return map.tiles[at];
+}
+
+/** Neighbor cells of `at` on this map's grid. */
+export function neighborsOf(map: PlanetMap, at: CellId): readonly CellId[] {
+  return cellNeighbors(gridOf(map), at);
 }
 
 export function getCity(state: GameState, cityId: string): City | undefined {
@@ -26,8 +36,8 @@ export function unitsOnPlanet(state: GameState, planetId: string): Unit[] {
   return Object.values(state.units).filter((u) => u.planetId === planetId);
 }
 
-export function unitAt(state: GameState, planetId: string, at: HexCoord): Unit | undefined {
-  return Object.values(state.units).find((u) => u.planetId === planetId && hexEquals(u.pos, at));
+export function unitAt(state: GameState, planetId: string, at: CellId): Unit | undefined {
+  return Object.values(state.units).find((u) => u.planetId === planetId && u.pos === at);
 }
 
 export function isPassable(tile: Tile | undefined): boolean {
@@ -36,34 +46,33 @@ export function isPassable(tile: Tile | undefined): boolean {
 
 /** Tiles owned by a city: its center and districts (not the surrounding territory). */
 export function ownedTiles(map: PlanetMap, cityId: string): Tile[] {
-  return Object.values(map.tiles).filter((t) => t.ownerCityId === cityId);
+  return map.tiles.filter((t) => t.ownerCityId === cityId);
 }
 
 /**
  * Territory is derived, never stored: every owned tile plus its neighbors, clipped to the map.
  * It therefore grows automatically as districts are built.
  */
-export function getTerritory(state: GameState, planetId: string): Set<HexKey> {
+export function getTerritory(state: GameState, planetId: string): Set<CellId> {
   const map = getMap(state, planetId);
-  const out = new Set<HexKey>();
+  const out = new Set<CellId>();
   if (!map) return out;
   for (const city of state.cities.filter((c) => c.planetId === planetId)) {
     for (const t of ownedTiles(map, city.id)) {
-      out.add(hexKey(t.coord));
-      for (const n of hexNeighbors(t.coord)) {
-        const k = hexKey(n);
-        if (map.tiles[k]) out.add(k);
-      }
+      out.add(t.cell);
+      for (const n of neighborsOf(map, t.cell)) out.add(n);
     }
   }
   return out;
 }
 
 /** A tile may receive a district if it is in the territory or directly adjacent to it. */
-export function isInBuildRange(state: GameState, planetId: string, at: HexCoord): boolean {
+export function isInBuildRange(state: GameState, planetId: string, at: CellId): boolean {
+  const map = getMap(state, planetId);
+  if (!map) return false;
   const territory = getTerritory(state, planetId);
-  if (territory.has(hexKey(at))) return true;
-  return hexNeighbors(at).some((n) => territory.has(hexKey(n)));
+  if (territory.has(at)) return true;
+  return neighborsOf(map, at).some((n) => territory.has(n));
 }
 
 export function cityForBuild(state: GameState, planetId: string): City | undefined {

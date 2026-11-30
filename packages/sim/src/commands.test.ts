@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { DISTRICTS } from './data/districts';
 import { UNITS } from './data/units';
 import { applyCommand } from './commands';
-import { hex, hexAdd, hexKey, type HexCoord } from './hex';
+import type { CellId } from './grid';
 import type { DistrictId, GameState } from './types';
 import { getTerritory } from './queries';
 import {
@@ -10,14 +10,14 @@ import {
   TEST_PLANET,
   addUnit,
   cityPos,
+  line,
   makeTestState,
+  neighbors,
   setTerrain,
   tileAt,
 } from './testing';
 
-const E = hex(1, 0);
-
-function build(state: GameState, at: HexCoord, district: DistrictId) {
+function build(state: GameState, at: CellId, district: DistrictId) {
   return applyCommand(state, { type: 'buildDistrict', planetId: TEST_PLANET, at, district });
 }
 
@@ -25,7 +25,7 @@ describe('applyCommand', () => {
   it('does not mutate the input state', () => {
     const s = makeTestState();
     const before = JSON.stringify(s);
-    const r = build(s, hexAdd(cityPos(s), E), 'farm');
+    const r = build(s, neighbors(s, cityPos(s))[0] as CellId, 'farm');
     expect(r.ok).toBe(true);
     expect(JSON.stringify(s)).toBe(before);
     expect(r.state).not.toBe(s);
@@ -42,9 +42,10 @@ describe('applyCommand', () => {
   describe('buildDistrict', () => {
     it('builds next to territory, charges materials and grows territory', () => {
       const s = makeTestState();
-      const at = hexAdd(hexAdd(cityPos(s), E), E); // distance 2: adjacent to territory
+      const at = line(s, cityPos(s), 2)[2] as CellId; // distance 2: adjacent to territory
       const before = getTerritory(s, TEST_PLANET);
-      expect(before.has(hexKey(at))).toBe(false);
+      expect(before.has(at)).toBe(false);
+      setTerrain(s, at, 'hills');
       const r = build(s, at, 'mine');
       expect(r.ok).toBe(true);
       expect(r.state.resources.materials).toBe(100 - DISTRICTS.mine.cost);
@@ -52,18 +53,18 @@ describe('applyCommand', () => {
       expect(tileAt(r.state, at).ownerCityId).toBe(TEST_CITY);
       const after = getTerritory(r.state, TEST_PLANET);
       expect(after.size).toBeGreaterThan(before.size);
-      expect(after.has(hexKey(hexAdd(at, E)))).toBe(true);
+      expect(after.has(line(s, cityPos(s), 3)[3] as CellId)).toBe(true);
     });
 
     it('rejects tiles too far from territory', () => {
       const s = makeTestState();
-      const far = hexAdd(hexAdd(hexAdd(cityPos(s), E), E), E);
+      const far = line(s, cityPos(s), 3)[3] as CellId;
       expect(build(s, far, 'farm').ok).toBe(false);
     });
 
     it('rejects disallowed terrain', () => {
       const s = makeTestState();
-      const at = hexAdd(cityPos(s), E);
+      const at = neighbors(s, cityPos(s))[0] as CellId;
       setTerrain(s, at, 'water');
       expect(build(s, at, 'farm').ok).toBe(false);
       setTerrain(s, at, 'mountains');
@@ -74,7 +75,7 @@ describe('applyCommand', () => {
     it('rejects when materials are insufficient', () => {
       const s = makeTestState();
       s.resources.materials = DISTRICTS.barracks.cost - 1;
-      expect(build(s, hexAdd(cityPos(s), E), 'barracks').ok).toBe(false);
+      expect(build(s, neighbors(s, cityPos(s))[0] as CellId, 'barracks').ok).toBe(false);
     });
   });
 
@@ -87,7 +88,7 @@ describe('applyCommand', () => {
 
     it('trains a marine on the barracks tile, not ready until next turn', () => {
       const s0 = makeTestState();
-      const at = hexAdd(cityPos(s0), E);
+      const at = neighbors(s0, cityPos(s0))[0] as CellId;
       const s1 = build(s0, at, 'barracks').state;
       const r = applyCommand(s1, { type: 'trainUnit', cityId: TEST_CITY, unit: 'marine' });
       expect(r.ok).toBe(true);
@@ -104,7 +105,7 @@ describe('applyCommand', () => {
     it('respects the unit cap', () => {
       let s = makeTestState();
       s.resources = { food: 999, materials: 999, energy: 999 };
-      s = build(s, hexAdd(cityPos(s), E), 'barracks').state;
+      s = build(s, neighbors(s, cityPos(s))[0] as CellId, 'barracks').state;
       for (let i = 0; i < 2; i++) {
         const r = applyCommand(s, { type: 'trainUnit', cityId: TEST_CITY, unit: 'marine' });
         expect(r.ok).toBe(true);
@@ -127,7 +128,7 @@ describe('applyCommand', () => {
     it('moves within movement points and deducts the cost', () => {
       const s = makeTestState();
       const u = addUnit(s, 'marine', cityPos(s));
-      const to = hexAdd(hexAdd(u.pos, E), E);
+      const to = line(s, u.pos, 2)[2] as CellId;
       const r = applyCommand(s, { type: 'moveUnit', unitId: u.id, to });
       expect(r.ok).toBe(true);
       expect(r.state.units[u.id]?.pos).toEqual(to);
@@ -137,18 +138,17 @@ describe('applyCommand', () => {
     it('cannot move beyond movement points', () => {
       const s = makeTestState();
       const u = addUnit(s, 'marine', cityPos(s));
-      let to = u.pos;
-      for (let i = 0; i < UNITS.marine.moves + 1; i++) to = hexAdd(to, E);
+      const to = line(s, u.pos, UNITS.marine.moves + 1)[UNITS.marine.moves + 1] as CellId;
       expect(applyCommand(s, { type: 'moveUnit', unitId: u.id, to }).ok).toBe(false);
     });
 
     it('is blocked by water and charges terrain cost', () => {
       const s = makeTestState();
       const u = addUnit(s, 'marine', cityPos(s));
-      const w = hexAdd(u.pos, E);
+      const w = neighbors(s, u.pos)[0] as CellId;
       setTerrain(s, w, 'water');
       expect(applyCommand(s, { type: 'moveUnit', unitId: u.id, to: w }).ok).toBe(false);
-      const f = hexAdd(u.pos, hex(-1, 0));
+      const f = neighbors(s, u.pos)[3] as CellId;
       setTerrain(s, f, 'forest');
       const r = applyCommand(s, { type: 'moveUnit', unitId: u.id, to: f });
       expect(r.ok).toBe(true);
@@ -158,11 +158,11 @@ describe('applyCommand', () => {
     it('cannot enter occupied tiles or move fauna', () => {
       const s = makeTestState();
       const u = addUnit(s, 'marine', cityPos(s));
-      const c = addUnit(s, 'crawler', hexAdd(u.pos, E));
+      const c = addUnit(s, 'crawler', neighbors(s, u.pos)[0] as CellId);
       expect(applyCommand(s, { type: 'moveUnit', unitId: u.id, to: c.pos }).ok).toBe(false);
-      expect(applyCommand(s, { type: 'moveUnit', unitId: c.id, to: hexAdd(c.pos, E) }).ok).toBe(
-        false,
-      );
+      expect(
+        applyCommand(s, { type: 'moveUnit', unitId: c.id, to: line(s, u.pos, 2)[2] as CellId }).ok,
+      ).toBe(false);
     });
   });
 
@@ -170,7 +170,7 @@ describe('applyCommand', () => {
     it('damages an adjacent enemy and spends the action', () => {
       const s = makeTestState();
       const u = addUnit(s, 'marine', cityPos(s));
-      const c = addUnit(s, 'crawler', hexAdd(u.pos, E), { hp: 100 });
+      const c = addUnit(s, 'crawler', neighbors(s, u.pos)[0] as CellId, { hp: 100 });
       const r = applyCommand(s, { type: 'attack', unitId: u.id, target: c.pos });
       expect(r.ok).toBe(true);
       expect(r.state.units[c.id]?.hp).toBeLessThan(100);
@@ -182,17 +182,18 @@ describe('applyCommand', () => {
     it('rejects non-adjacent and empty targets', () => {
       const s = makeTestState();
       const u = addUnit(s, 'marine', cityPos(s));
-      const far = addUnit(s, 'crawler', hexAdd(hexAdd(u.pos, E), E));
+      const far = addUnit(s, 'crawler', line(s, u.pos, 2)[2] as CellId);
       expect(applyCommand(s, { type: 'attack', unitId: u.id, target: far.pos }).ok).toBe(false);
       expect(
-        applyCommand(s, { type: 'attack', unitId: u.id, target: hexAdd(u.pos, hex(-1, 0)) }).ok,
+        applyCommand(s, { type: 'attack', unitId: u.id, target: neighbors(s, u.pos)[3] as CellId })
+          .ok,
       ).toBe(false);
     });
 
     it('destroying a nest sets the milestone', () => {
       let s = makeTestState();
       const u = addUnit(s, 'marine', cityPos(s));
-      const n = hexAdd(u.pos, E);
+      const n = neighbors(s, u.pos)[0] as CellId;
       setTerrain(s, n, 'alienNest');
       for (let i = 0; i < 20 && tileAt(s, n).nest; i++) {
         const r = applyCommand(s, { type: 'attack', unitId: u.id, target: n });
@@ -211,7 +212,7 @@ describe('applyCommand', () => {
     const run = () => {
       const s = makeTestState({ seed: 77 });
       const u = addUnit(s, 'marine', cityPos(s));
-      const c = addUnit(s, 'crawler', hexAdd(u.pos, E), { hp: 100 });
+      const c = addUnit(s, 'crawler', neighbors(s, u.pos)[0] as CellId, { hp: 100 });
       return applyCommand(s, { type: 'attack', unitId: u.id, target: c.pos }).state;
     };
     expect(JSON.stringify(run())).toBe(JSON.stringify(run()));

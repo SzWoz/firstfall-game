@@ -25,10 +25,9 @@ export function App() {
       {/* Separate Canvas per view so each gets a fresh camera. */}
       <Canvas
         key={view}
-        shadows
         camera={
           view === 'planet'
-            ? { position: [0, 20, 18], fov: 50 }
+            ? { position: [0, 0, 42], fov: 45, near: 0.1, far: 2000 }
             : { position: [0, 32, 38], fov: 50 }
         }
         onPointerMissed={clearSelection}

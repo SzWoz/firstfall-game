@@ -2,7 +2,6 @@ import { BALANCE } from '@firstfall/sim/data/balance';
 import { DISTRICTS } from '@firstfall/sim/data/districts';
 import { TERRAIN } from '@firstfall/sim/data/terrain';
 import { UNITS } from '@firstfall/sim/data/units';
-import { hexEquals, hexKey } from '@firstfall/sim/hex';
 import { getCity, getMap, playerUnitCap, playerUnitCount } from '@firstfall/sim/queries';
 import type { Resources } from '@firstfall/sim/types';
 import { useGameStore } from '../store/gameStore';
@@ -26,7 +25,7 @@ export function SelectionPanel() {
     const u = game.units[selection.unitId];
     if (!u) return null;
     const def = UNITS[u.type];
-    const tile = map.tiles[hexKey(u.pos)];
+    const tile = map.tiles[u.pos];
     return (
       <div className="selection-panel">
         <div className="panel-title">{def.name}</div>
@@ -49,12 +48,12 @@ export function SelectionPanel() {
     );
   }
 
-  const tile = map.tiles[hexKey(selection.at)];
+  const tile = map.tiles[selection.at];
   if (!tile) return null;
   const city = tile.ownerCityId ? getCity(game, tile.ownerCityId) : undefined;
-  const isCenter = city && hexEquals(city.pos, tile.coord);
+  const isCenter = city && city.pos === tile.cell;
   const canTrain = city && (isCenter || tile.district === 'barracks');
-  const hasBarracks = Object.values(map.tiles).some(
+  const hasBarracks = map.tiles.some(
     (t) => t.ownerCityId === city?.id && t.district === 'barracks',
   );
   return (
