@@ -3,7 +3,8 @@
  * stays crisp when zoomed in. Per-vertex weights pick the ground texture sets (see
  * `terrain/looks.ts`), which are sampled triplanar from two texture arrays, with variants
  * alternating in large patches. The shader also exposes rock on steep slopes and high ground,
- * adds a snow line that drops towards the poles, and bump-mapped micro relief. Vertex colors
+ * adds a snow line that drops towards the poles, and bump-mapped micro relief; the `wet`
+ * attribute darkens riverbanks and beds. Vertex colors
  * only show on the sea floor. Visual only.
  */
 import { Color, MeshStandardMaterial } from 'three';
@@ -18,6 +19,7 @@ const NOISE_GLSL = /* glsl */ `
   varying vec3 vObjNormal;
   varying vec4 vSplatA;
   varying vec4 vSplatB;
+  varying float vWet;
   varying vec3 vObjToView0;
   varying vec3 vObjToView1;
   varying vec3 vObjToView2;
@@ -140,6 +142,8 @@ export function createTerrainMaterial(textures: GroundTextures): MeshStandardMat
         /* glsl */ `#include <common>
         attribute vec4 splatA;
         attribute vec4 splatB;
+        attribute float wet;
+        varying float vWet;
         varying vec3 vObjPos;
         varying vec3 vObjNormal;
         varying vec4 vSplatA;
@@ -155,6 +159,7 @@ export function createTerrainMaterial(textures: GroundTextures): MeshStandardMat
         vObjNormal = normal;
         vSplatA = splatA;
         vSplatB = splatB;
+        vWet = wet;
         vObjToView0 = normalMatrix[0];
         vObjToView1 = normalMatrix[1];
         vObjToView2 = normalMatrix[2];`,
@@ -183,6 +188,8 @@ export function createTerrainMaterial(textures: GroundTextures): MeshStandardMat
           float rockMask = smoothstep(0.12, 0.3, ffSlope + 0.12 * (ffN1 - 0.5));
           rockMask = ffLand
             * max(rockMask, 0.75 * smoothstep(0.32, 0.55, ffRel + 0.12 * (ffN1 - 0.5)));
+          // Carved river banks stay earthy rather than turning into cliffs.
+          rockMask *= 1.0 - 0.6 * vWet;
           // Snow line: lower towards the poles; snow does not stick to cliffs.
           float snowLine = 0.9 - 0.75 * ffLat * ffLat + 0.12 * (ffN1 - 0.5);
           float snowMask = ffLand * smoothstep(snowLine, snowLine + 0.04, ffRel)
@@ -217,11 +224,19 @@ export function createTerrainMaterial(textures: GroundTextures): MeshStandardMat
             float texMix = smoothstep(-0.05, 0.01, ffH);
             // Large-scale brightness variation hides texture repeats from orbit.
             albedo *= 0.85 + 0.3 * ffN1;
+            // Damp riverbanks and beds: darker, slightly muddier ground.
+            float ffWet = vWet * (0.75 + 0.25 * ffN2);
+            albedo = mix(albedo, albedo * vec3(0.62, 0.6, 0.52), ffWet);
             ffCol = mix(ffCol, albedo, texMix);
             ffObjN = normalize(ffObjN + bend * texMix);
           }
         }
         diffuseColor.rgb = ffCol;`,
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        /* glsl */ `#include <roughnessmap_fragment>
+        roughnessFactor *= 1.0 - 0.3 * vWet;`,
       )
       .replace(
         '#include <normal_fragment_maps>',

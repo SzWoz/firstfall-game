@@ -5,7 +5,8 @@
  *
  * Height and color at any direction are a smooth kernel-weighted blend of the nearest cell and
  * its two rings of neighbors, so there are no visible cell edges; detail noise adds ridged rock
- * on mountains, soft bumps on hills and fine ground roughness.
+ * on mountains, soft bumps on hills and fine ground roughness. Rivers (`map.rivers`, see
+ * `rivers.ts`) then carve their beds and valleys into that height field.
  */
 import { Color } from 'three';
 import { TERRAIN } from '@firstfall/sim/data/terrain';
@@ -18,6 +19,7 @@ import {
 } from '@firstfall/sim/grid';
 import { makeFractalNoise, makeRidgedNoise, subSeed, type Noise3 } from '@firstfall/sim/noise';
 import type { PlanetMap, TerrainId, Tile } from '@firstfall/sim/types';
+import { createRiverCarver, type RiverCourse } from './rivers';
 import { ROCK_SET, SAND_SET, SNOW_SET, TERRAIN_SET, TEXTURE_SETS } from '../terrain/looks';
 
 /** Number of ground texture sets (weights per vertex). */
@@ -35,6 +37,10 @@ export interface SurfaceSample {
   radius: number;
   /** Ground height relative to sea level (negative under water). */
   height: number;
+  /** River water surface height here (relative to sea level), or -Infinity outside a river. */
+  water: number;
+  /** 0..1: how close the ground is to river water (riverbanks and beds look wet). */
+  wet: number;
   color: Color;
   /**
    * Weight of each ground texture set (`TEXTURE_SETS` order), summing to 1 on land and 0 where
@@ -50,7 +56,9 @@ export interface PlanetSurface {
   cellSpacing: number;
   /** Ground sample for a direction (need not be normalized). `hint` speeds up the lookup. */
   sample(x: number, y: number, z: number, hint?: CellId, withColor?: boolean): SurfaceSample;
-  /** Radius of the visible top (ground or water surface) in a direction. */
+  /** Rivers resampled along their channels (for the water ribbons). */
+  rivers: RiverCourse[];
+  /** Radius of the visible top (ground, sea or river surface) in a direction. */
   topRadius(x: number, y: number, z: number, hint?: CellId): number;
   /** Cell under a direction. */
   cellAt(x: number, y: number, z: number, hint?: CellId): CellId;
@@ -149,21 +157,13 @@ export function createSurface(map: PlanetMap): PlanetSurface {
   const weights = new Float32Array(SET_COUNT);
   const warpAmp = spacing * 0.45;
 
-  function sample(
-    x0: number,
-    y0: number,
-    z0: number,
-    hint: CellId = lastCell,
-    withColor = true,
-  ): SurfaceSample {
-    const len = Math.sqrt(x0 * x0 + y0 * y0 + z0 * z0);
-    const x = x0 / len;
-    const y = y0 / len;
-    const z = z0 / len;
-    const near = cellAtDirection(grid, x, y, z, hint);
-    lastCell = near;
-    const ring = rings[near] as CellId[];
+  // Ridge and mountain share at the last `baseHeight` call (the color pass reuses them).
+  let lastRidge = 0;
+  let lastMountain = 0;
 
+  /** Uncarved ground height (world units) at a unit direction whose nearest cell is `near`. */
+  function baseHeight(x: number, y: number, z: number, near: CellId): number {
+    const ring = rings[near] as CellId[];
     // Height: smooth kernel blend of cell heights and terrain-type weights.
     let wsum = 0;
     let h = 0;
@@ -196,8 +196,45 @@ export function createSurface(map: PlanetMap): PlanetSurface {
     h += hl * LAND_SCALE * 0.07 * bumps(x, y, z);
     h += LAND_SCALE * (0.035 * ground(x, y, z) * (1 - 0.6 * fl) + 0.008 * fine(x, y, z)) * landish;
     h += (1 - landish) * SEA_SCALE * 0.04 * ground(x, y, z);
+    lastRidge = ridge;
+    lastMountain = m;
+    return h;
+  }
 
-    const out: SurfaceSample = { radius: PLANET_RADIUS + h, height: h, color: tmp, weights };
+  let riverHint: CellId = 0;
+  const rivers = createRiverCarver(map, grid, spacing * PLANET_RADIUS, (x, y, z) => {
+    riverHint = cellAtDirection(grid, x, y, z, riverHint);
+    return baseHeight(x, y, z, riverHint);
+  });
+
+  function sample(
+    x0: number,
+    y0: number,
+    z0: number,
+    hint: CellId = lastCell,
+    withColor = true,
+  ): SurfaceSample {
+    const len = Math.sqrt(x0 * x0 + y0 * y0 + z0 * z0);
+    const x = x0 / len;
+    const y = y0 / len;
+    const z = z0 / len;
+    const near = cellAtDirection(grid, x, y, z, hint);
+    lastCell = near;
+    const ring = rings[near] as CellId[];
+    // Rivers cut their beds and valleys into the ground.
+    const h = rivers.carve(x, y, z, near, baseHeight(x, y, z, near));
+    const ridge = lastRidge;
+    const m = lastMountain;
+    const wet = rivers.wet;
+
+    const out: SurfaceSample = {
+      radius: PLANET_RADIUS + h,
+      height: h,
+      water: rivers.water,
+      wet,
+      color: tmp,
+      weights,
+    };
     if (!withColor) return out;
 
     // Color: narrower kernel over domain-warped coordinates, so biome borders are organic.
@@ -278,8 +315,10 @@ export function createSurface(map: PlanetMap): PlanetSurface {
     grid,
     cellSpacing: spacing * PLANET_RADIUS,
     sample,
+    rivers: rivers.courses,
     topRadius(x, y, z, hint) {
-      return Math.max(PLANET_RADIUS, sample(x, y, z, hint, false).radius);
+      const s = sample(x, y, z, hint, false);
+      return PLANET_RADIUS + Math.max(0, s.height, s.water);
     },
     cellAt(x, y, z, hint) {
       return cellAtDirection(grid, x, y, z, hint ?? lastCell);

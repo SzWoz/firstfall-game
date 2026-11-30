@@ -375,11 +375,15 @@ const RIVER = {
   /** Flow speed along the river, world units per second. */
   flowSpeed: 0.12,
   /** Pattern density along the river, features per world unit. */
-  scale: 9.0,
+  scale: 3.2,
+  /** Pattern density across the river, features per river width (streaks run with the flow). */
+  across: 7.0,
   /** Bump strength of the flowing ripples. */
-  ripple: 0.006,
+  ripple: 0.012,
   /** Opacity in the middle of the river. */
   alpha: 0.88,
+  /** Strength of the foam line along the banks (0..1). */
+  bankFoam: 0.3,
   shallowColor: '#3c8c8a',
   deepColor: '#0d3550',
   foamColor: '#e6efee',
@@ -395,11 +399,13 @@ const RIVER = {
  * - `uv`: `uv.x` runs 0..1 across the river (0 = one bank, 1 = the other; 0.5 = mid-stream);
  *   `uv.y` is the distance along the river in world units, increasing downstream (continuous
  *   along a river; it may restart at 0 for each river).
+ * - optional `riverFade`: 0 = fully visible (the default when the attribute is missing) to
+ *   1 = invisible, e.g. where a tributary merges into its parent or a river runs out to sea.
  *
  * The flow pattern scrolls downstream along `uv.y`, faster mid-stream than at the banks (two
  * cross-faded phases, so the shear never accumulates). Near the banks (uv.x near 0 or 1) the
  * water fades out and breaks into soft foam. Render it after the ground (it is transparent and
- * writes no depth); a small polygon offset avoids z-fighting with the ground.
+ * writes no depth); a small constant polygon offset avoids z-fighting with the ground.
  */
 export function createRiverWaterMaterial(): WaterMaterial {
   const mat = new MeshStandardMaterial({
@@ -409,15 +415,20 @@ export function createRiverWaterMaterial(): WaterMaterial {
     transparent: true,
     premultipliedAlpha: true,
     depthWrite: false,
+    // A constant offset only: a slope-scaled one would push the water through the banks at
+    // grazing view angles, where they should clip it.
     polygonOffset: true,
-    polygonOffsetFactor: -2,
+    polygonOffsetFactor: 0,
+    polygonOffsetUnits: -4,
   }) as WaterMaterial;
   const uniforms: WaterUniforms = {
     uTime: { value: 0 },
     uFlowSpeed: { value: RIVER.flowSpeed },
     uFlowScale: { value: RIVER.scale },
+    uFlowAcross: { value: RIVER.across },
     uRipple: { value: RIVER.ripple },
     uRiverAlpha: { value: RIVER.alpha },
+    uBankFoam: { value: RIVER.bankFoam },
     uShallowColor: color(RIVER.shallowColor),
     uDeepColor: color(RIVER.deepColor),
     uFoamColor: color(RIVER.foamColor),
@@ -432,12 +443,15 @@ export function createRiverWaterMaterial(): WaterMaterial {
       .replace(
         '#include <common>',
         /* glsl */ `#include <common>
+        attribute float riverFade;
         varying vec2 vRiverUv;
-        varying vec3 vRiverUp;`,
+        varying vec3 vRiverUp;
+        varying float vRiverFade;`,
       )
       .replace(
         '#include <begin_vertex>',
         /* glsl */ `#include <begin_vertex>
+        vRiverFade = riverFade;
         vRiverUv = uv;
         vRiverUp = normalize(normalMatrix * normal);`,
       );
@@ -448,13 +462,16 @@ export function createRiverWaterMaterial(): WaterMaterial {
         ${WATER_COMMON_GLSL}
         uniform float uFlowSpeed;
         uniform float uFlowScale;
+        uniform float uFlowAcross;
         uniform float uRipple;
         uniform float uRiverAlpha;
+        uniform float uBankFoam;
         uniform vec3 uShallowColor;
         uniform vec3 uDeepColor;
         uniform vec3 uFoamColor;
         varying vec2 vRiverUv;
         varying vec3 vRiverUp;
+        varying float vRiverFade;
         // Flow pattern at (across 0..1, along world units) moving downstream at speed v.
         float wwFlow(float across, float along, float v) {
           const float period = 2.5;
@@ -463,7 +480,7 @@ export function createRiverWaterMaterial(): WaterMaterial {
             float ph = fract(uTime / period + 0.5 * float(i));
             float wgt = 1.0 - abs(2.0 * ph - 1.0);
             float s = (along - v * ph * period) * uFlowScale;
-            vec3 q = vec3(across * 2.2, s, float(i) * 17.3);
+            vec3 q = vec3(across * uFlowAcross, s, float(i) * 17.3);
             f += wgt * (wwFbm(q) + 0.5 * wwFbm(q * vec3(1.5, 3.1, 1.0) + 4.1));
           }
           return f;
@@ -490,9 +507,9 @@ export function createRiverWaterMaterial(): WaterMaterial {
         vec3 wBody = mix(uShallowColor, uDeepColor, wThick);
         float wAlpha = uRiverAlpha * smoothstep(0.0, 0.3, wEdge);
         // Soft foam along the banks and a few streaks riding the current.
-        float wFoam = (1.0 - smoothstep(0.05, 0.4, wEdge + 0.25 * (wF - 1.0)))
+        float wFoam = uBankFoam * (1.0 - smoothstep(0.04, 0.25, wEdge + 0.2 * (wF - 1.0)))
           * smoothstep(0.0, 0.06, wEdge);
-        wFoam = max(wFoam, 0.3 * smoothstep(1.25, 1.45, wF) * wDetail);
+        wFoam = max(wFoam, 0.12 * smoothstep(1.3, 1.5, wF) * wDetail);
         diffuseColor.rgb = mix(wBody, uFoamColor, wFoam);
         wAlpha = max(wAlpha, 0.8 * wFoam * smoothstep(0.0, 0.08, wEdge));
         float wCrest = clamp(wF - 0.8, 0.0, 1.0);
@@ -509,7 +526,7 @@ export function createRiverWaterMaterial(): WaterMaterial {
           float wA = mix(wAlpha, wVis, wFres);
           vec3 wCol = totalDiffuse * wAlpha * (1.0 - wFres)
             + (totalSpecular + wExtra) * (1.0 - wFoam) * wVis + totalEmissiveRadiance;
-          gl_FragColor = vec4(wCol, wA);
+          gl_FragColor = vec4(wCol, wA) * (1.0 - clamp(vRiverFade, 0.0, 1.0));
         }`,
       )
       .replace('#include <premultiplied_alpha_fragment>', '');

@@ -17,9 +17,24 @@ import { createSurface, PLANET_RADIUS } from './planet/surface';
 import { Structures } from './Structures';
 import { UnitMesh } from './UnitMesh';
 
+/** Cheap hash of the river polylines (paths, widths and water levels). */
+function riversHash(map: PlanetMap): string {
+  let h = 2166136261;
+  const mix = (v: number) => {
+    h = Math.imul(h ^ Math.round(v * 1e5), 16777619);
+  };
+  for (const r of map.rivers) {
+    mix(r.width.length);
+    for (const v of r.path) mix(v);
+    for (const v of r.width) mix(v);
+    for (const v of r.elevation) mix(v);
+  }
+  return `${map.rivers.length}.${(h >>> 0).toString(36)}`;
+}
+
 /** Everything the globe's look depends on; districts and units don't change the ground. */
 function surfaceSignature(map: PlanetMap): string {
-  return `${map.frequency}:${map.detailSeed}:${map.rivers.length}:${map.tiles
+  return `${map.frequency}:${map.detailSeed}:${riversHash(map)}:${map.tiles
     .map((t) => `${t.terrain}${t.elevation}`)
     .join('|')}`;
 }

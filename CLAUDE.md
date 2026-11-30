@@ -153,8 +153,10 @@ apps/web/src/
   api/client.ts    typed fetch wrapper for the API (ApiRequestError)
   store/           gameStore.ts (sessions: local guest | remote; sync queue), persistence.ts (IndexedDB)
   render/          R3F scenes: SystemView, PlanetView, Structures, UnitMesh, TextSprite
-  render/planet/   globe: surface.ts (height/color field from tiles), geometry.ts (globe, ocean,
-                   rivers, grid lines, cell overlays, anchors), terrainMaterial.ts (shader detail),
+  render/planet/   globe: surface.ts (height/color field from tiles), rivers.ts (river courses
+                   splined from map.rivers; carves beds and valleys into the surface), geometry.ts
+                   (globe, ocean, river ribbons, grid lines, cell overlays, anchors),
+                   terrainMaterial.ts (shader detail), waterMaterial.ts (ocean + river water),
                    Globe.tsx, CellOverlay.tsx, placement.ts
   render/terrain/  looks.ts (ground texture sets and variants), textureArrays.ts (packs the photos
                    into two texture arrays for the triplanar splat)

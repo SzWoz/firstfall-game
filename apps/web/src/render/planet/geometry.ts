@@ -14,7 +14,8 @@ export const SURFACE_FREQUENCY = 128;
 
 /**
  * The displaced ground mesh (sea floor included; the ocean is a separate sphere), with vertex
- * colors and ground texture-set weights (`splatA` = sets 0-3, `splatB` = sets 4-7).
+ * colors, ground texture-set weights (`splatA` = sets 0-3, `splatB` = sets 4-7) and river
+ * wetness (`wet`, 0..1, darkens banks and beds).
  */
 export function buildGlobeGeometry(surface: PlanetSurface): BufferGeometry {
   const mesh = getSphereMesh(SURFACE_FREQUENCY);
@@ -22,6 +23,7 @@ export function buildGlobeGeometry(surface: PlanetSurface): BufferGeometry {
   const positions = new Float32Array(3 * count);
   const colors = new Float32Array(3 * count);
   const splat = [new Float32Array(4 * count), new Float32Array(4 * count)] as const;
+  const wet = new Float32Array(count);
   let hint: CellId = 0;
   for (let i = 0; i < count; i++) {
     const x = mesh.centers[3 * i] as number;
@@ -35,6 +37,7 @@ export function buildGlobeGeometry(surface: PlanetSurface): BufferGeometry {
     colors[3 * i] = s.color.r;
     colors[3 * i + 1] = s.color.g;
     colors[3 * i + 2] = s.color.b;
+    wet[i] = s.wet;
     for (let k = 0; k < SET_COUNT; k++) {
       (splat[k >> 2] as Float32Array)[4 * i + (k & 3)] = s.weights[k] as number;
     }
@@ -44,6 +47,7 @@ export function buildGlobeGeometry(surface: PlanetSurface): BufferGeometry {
   geo.setAttribute('color', new BufferAttribute(colors, 3));
   geo.setAttribute('splatA', new BufferAttribute(splat[0], 4));
   geo.setAttribute('splatB', new BufferAttribute(splat[1], 4));
+  geo.setAttribute('wet', new BufferAttribute(wet, 1));
   geo.setIndex(new BufferAttribute(new Uint32Array(mesh.triangles), 1));
   geo.computeVertexNormals();
   geo.computeBoundingSphere();
@@ -209,47 +213,111 @@ export function cellAnchor(surface: PlanetSurface, cell: CellId): Anchor {
   };
 }
 
+/** River ribbon tuning (world units). */
+const RIBBON = {
+  /** Ribbon half-width relative to the water's half-width: the banks clip the edges. */
+  overhang: 1.3,
+  /** Vertices across the ribbon (minus one). */
+  across: 4,
+  /** The ribbon narrows to a point over this length at the source. */
+  taper: 0.7,
+  /** Lift above the ground where the ribbon drapes over low banks. */
+  lift: 0.004,
+  /** Once a river is out at sea, its ribbon fades out over this length (under the ocean). */
+  seaFade: 0.8,
+};
+
 /**
- * River ribbons: a basic strip along each river polyline of `map.rivers` (sim-generated, already
- * smoothed and meandering), widening downstream.
+ * River water ribbons along the carved channels (`surface.rivers`), in the geometry contract of
+ * `createRiverWaterMaterial`: flat at the river's water level inside the channel and clipped by
+ * the banks, draped over lower ground beside it, tapering to a point at the source. A
+ * tributary fades out inside its parent; a river fades out under the sea past the coast
+ * (`riverFade` attribute, 0 = visible).
  */
 export function buildRiverGeometry(surface: PlanetSurface): BufferGeometry {
   const pos: number[] = [];
+  const nrm: number[] = [];
+  const uv: number[] = [];
+  const fade: number[] = [];
   const index: number[] = [];
-  const spacing = surface.cellSpacing / PLANET_RADIUS;
-  for (const river of surface.map.rivers) {
-    const n = river.width.length;
-    if (n < 2) continue;
-    const pts: Vector3[] = [];
-    for (let i = 0; i < n; i++) {
-      const p = river.path;
-      pts.push(new Vector3(p[3 * i], p[3 * i + 1], p[3 * i + 2]).normalize());
-    }
+  const cols = RIBBON.across + 1;
+  const p = new Vector3();
+  const next = new Vector3();
+  const prev = new Vector3();
+  const side = new Vector3();
+  const q = new Vector3();
+  let hint: CellId = 0;
+  for (const course of surface.rivers) {
+    const { points, water, half, along } = course;
+    const n = half.length;
+    const total = along[n - 1] as number;
+    const endHalf = half[n - 1] as number;
+    // A tributary stops just inside its parent, fading out over the parent's water.
+    const end = course.joinHalf === null ? Infinity : total - 0.35 * course.joinHalf;
+    const fadeStart =
+      course.joinHalf === null ? Infinity : total - (1.2 * course.joinHalf + endHalf);
+    let seaFrom = Infinity;
+    let rows = 0;
     const base = pos.length / 3;
     for (let i = 0; i < n; i++) {
-      const p = pts[i] as Vector3;
-      const tangent = (pts[Math.min(n - 1, i + 1)] as Vector3)
-        .clone()
-        .sub(pts[Math.max(0, i - 1)] as Vector3);
-      const side = new Vector3().crossVectors(tangent, p).normalize();
-      const width = (0.04 + 0.1 * (river.width[i] as number)) * spacing;
-      for (const s of [-1, 1]) {
-        const q = p
-          .clone()
-          .addScaledVector(side, (s * width) / 2)
+      const a = along[i] as number;
+      if (a > end) break;
+      p.set(points[3 * i] as number, points[3 * i + 1] as number, points[3 * i + 2] as number);
+      const j0 = Math.max(0, i - 1);
+      const j1 = Math.min(n - 1, i + 1);
+      prev.set(
+        points[3 * j0] as number,
+        points[3 * j0 + 1] as number,
+        points[3 * j0 + 2] as number,
+      );
+      next.set(
+        points[3 * j1] as number,
+        points[3 * j1 + 1] as number,
+        points[3 * j1 + 2] as number,
+      );
+      side.crossVectors(next.sub(prev), p).normalize();
+      const w = water[i] as number;
+      const e = half[i] as number;
+      const rh = e * RIBBON.overhang * Math.min(1, a / RIBBON.taper) ** 0.6;
+      // Fade-outs: into the parent, and under the sea once the bed drops below sea level.
+      if (seaFrom === Infinity && surface.sample(p.x, p.y, p.z, hint, false).height < -0.01)
+        seaFrom = a;
+      const joinFade =
+        course.joinHalf === null ? 0 : (a - fadeStart) / Math.max(1e-6, end - fadeStart);
+      const f = Math.min(1, Math.max(0, joinFade, (a - seaFrom) / RIBBON.seaFade));
+      for (let c = 0; c < cols; c++) {
+        const u = c / RIBBON.across;
+        const off = (2 * u - 1) * rh;
+        q.copy(p)
+          .addScaledVector(side, off / PLANET_RADIUS)
           .normalize();
-        const r = surface.topRadius(q.x, q.y, q.z) + 0.035;
+        const s = surface.sample(q.x, q.y, q.z, hint, false);
+        hint = surface.cellAt(q.x, q.y, q.z, hint);
+        // Inside the bed the water is flat; past it, drape over ground lower than the water.
+        const hv = Math.abs(off) <= Math.max(e, 0.2) ? w : Math.min(w, s.height + RIBBON.lift);
+        const r = PLANET_RADIUS + hv;
         pos.push(q.x * r, q.y * r, q.z * r);
+        nrm.push(q.x, q.y, q.z);
+        uv.push(u, a);
+        fade.push(f);
       }
-      if (i > 0) {
-        const a = base + 2 * (i - 1);
-        index.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
+      if (rows > 0) {
+        const r0 = base + (rows - 1) * cols;
+        const r1 = r0 + cols;
+        for (let c = 0; c < RIBBON.across; c++) {
+          index.push(r0 + c, r0 + c + 1, r1 + c, r0 + c + 1, r1 + c + 1, r1 + c);
+        }
       }
+      rows++;
+      if (f >= 1) break;
     }
   }
   const geo = new BufferGeometry();
   geo.setAttribute('position', new BufferAttribute(new Float32Array(pos), 3));
+  geo.setAttribute('normal', new BufferAttribute(new Float32Array(nrm), 3));
+  geo.setAttribute('uv', new BufferAttribute(new Float32Array(uv), 2));
+  geo.setAttribute('riverFade', new BufferAttribute(new Float32Array(fade), 1));
   geo.setIndex(index);
-  geo.computeVertexNormals();
+  geo.computeBoundingSphere();
   return geo;
 }
