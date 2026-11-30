@@ -9,6 +9,7 @@ import {
   buildOceanGeometry,
   buildRiverGeometry,
 } from './geometry';
+import { useGroundTextures } from '../terrain/textureArrays';
 import { createTerrainMaterial } from './terrainMaterial';
 import { PLANET_RADIUS, type PlanetSurface } from './surface';
 
@@ -39,13 +40,18 @@ const ATMOSPHERE_FRAGMENT = /* glsl */ `
   }
 `;
 
-/** The planet: displaced ground, ocean, rivers, atmosphere and the hex grid overlay. */
+/**
+ * The planet: textured ground, ocean, rivers, atmosphere and the hex grid overlay. Suspends while
+ * the ground textures load.
+ */
 export function Globe({ surface, onCellClick, onCellHover }: Props) {
   const ground = useMemo(() => buildGlobeGeometry(surface), [surface]);
   const rivers = useMemo(() => buildRiverGeometry(surface), [surface]);
   const lines = useMemo(() => buildGridLines(surface), [surface]);
   const ocean = useMemo(() => buildOceanGeometry(), []);
-  const terrain = useMemo(() => createTerrainMaterial(), []);
+  const groundTextures = useGroundTextures();
+  const terrain = useMemo(() => createTerrainMaterial(groundTextures), [groundTextures]);
+  useEffect(() => () => terrain.dispose(), [terrain]);
   const atmosphere = useMemo(
     () =>
       new ShaderMaterial({

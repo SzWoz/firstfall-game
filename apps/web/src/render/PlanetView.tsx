@@ -1,6 +1,6 @@
 import { OrbitControls, Stars } from '@react-three/drei';
 import { useFrame, useThree } from '@react-three/fiber';
-import { useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
+import { Suspense, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import { Vector3, type DirectionalLight } from 'three';
 import { DISTRICTS } from '@firstfall/sim/data/districts';
 import { buildDistrictError } from '@firstfall/sim/commands';
@@ -166,7 +166,9 @@ export function PlanetView() {
       <hemisphereLight args={['#bcd4ff', '#2a2118', 0.25]} />
       <CameraRig focus={focusCity?.pos} />
 
-      <Globe surface={surface} onCellClick={clickTile} onCellHover={setHover} />
+      <Suspense fallback={null}>
+        <Globe surface={surface} onCellClick={clickTile} onCellHover={setHover} />
+      </Suspense>
       <Structures
         surface={surface}
         map={map}
