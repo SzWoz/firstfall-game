@@ -3,6 +3,7 @@ import { BALANCE } from './data/balance';
 import { DISTRICTS } from './data/districts';
 import { TERRAIN } from './data/terrain';
 import { UNITS } from './data/units';
+import { districtYield } from './tileStats';
 import { cellNeighbors, getGrid, type CellId, type SphereGrid } from './grid';
 import type { City, GameState, Planet, PlanetMap, Resources, Tile, Unit } from './types';
 
@@ -96,7 +97,7 @@ export function canAfford(have: Resources, cost: Partial<Resources>): boolean {
   );
 }
 
-/** Net per-turn change of resources: city centers + districts - unit upkeep. */
+/** Net per-turn change of resources: city centers + districts (with tile stat bonuses) - unit upkeep. */
 export function computeIncome(state: GameState): Resources {
   let income: Resources = { food: 0, materials: 0, energy: 0 };
   for (const city of state.cities) {
@@ -104,7 +105,7 @@ export function computeIncome(state: GameState): Resources {
     const map = getMap(state, city.planetId);
     if (!map) continue;
     for (const t of ownedTiles(map, city.id)) {
-      if (t.district) income = addResources(income, DISTRICTS[t.district].income);
+      if (t.district) income = addResources(income, districtYield(map, t.cell, t.district));
     }
   }
   for (const u of Object.values(state.units)) {
