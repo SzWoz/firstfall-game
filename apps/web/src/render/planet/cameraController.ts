@@ -81,6 +81,18 @@ export class GlobeCameraController {
   private readonly poseUp = new Vector3();
   private readonly poseFwd = new Vector3();
   private readonly poseTilt = new Quaternion();
+  /** Scratch vectors for the per-frame paths (no garbage while the camera moves). */
+  private readonly hitTmp = new Vector3();
+  private readonly fromTmp = new Vector3();
+  private readonly toTmp = new Vector3();
+  private readonly rightTmp = new Vector3();
+  private readonly fwdTmp = new Vector3();
+  private readonly upTmp = new Vector3();
+  /**
+   * Canvas rectangle, read at each press and wheel event: per-frame picking during a drag or
+   * zoom then never forces a layout.
+   */
+  private rect: DOMRect | null = null;
 
   constructor(
     private readonly camera: PerspectiveCamera,
@@ -148,7 +160,7 @@ export class GlobeCameraController {
       }
     } else if (!drag?.active) {
       if (this.zoomAnchor && zooming) {
-        const hit = this.hitAt(this.zoomAnchor.x, this.zoomAnchor.y);
+        const hit = this.hitAt(this.zoomAnchor.x, this.zoomAnchor.y, this.hitTmp);
         if (hit) this.rotateRig(hit, this.zoomAnchor.point);
         else this.zoomAnchor = null;
       } else this.zoomAnchor = null;
@@ -201,9 +213,12 @@ export class GlobeCameraController {
 
   // --- picking ----------------------------------------------------------------------------
 
-  /** The point on the sea-level sphere under a client position, or null (miss or grazing). */
-  private hitAt(clientX: number, clientY: number): Vector3 | null {
-    const rect = this.dom.getBoundingClientRect();
+  /**
+   * The point on the sea-level sphere under a client position (written to `out`, a new vector
+   * by default), or null (miss or grazing).
+   */
+  private hitAt(clientX: number, clientY: number, out = new Vector3()): Vector3 | null {
+    const rect = (this.rect ??= this.dom.getBoundingClientRect());
     if (rect.width === 0 || rect.height === 0) return null;
     this.ndc.set(
       ((clientX - rect.left) / rect.width) * 2 - 1,
@@ -217,7 +232,7 @@ export class GlobeCameraController {
     if (disc < 0) return null;
     const t = -b - Math.sqrt(disc);
     if (t < 0) return null;
-    const hit = origin.clone().addScaledVector(direction, t);
+    const hit = out.copy(origin).addScaledVector(direction, t);
     if (-hit.dot(direction) / this.R < GRAZING_COS) return null;
     return hit;
   }
@@ -227,8 +242,8 @@ export class GlobeCameraController {
    * Leaves the rotation axis (unit) in tmpV and returns the angle.
    */
   private rotateRig(from: Vector3, to: Vector3): number {
-    const a = from.clone().normalize();
-    const b = to.clone().normalize();
+    const a = this.fromTmp.copy(from).normalize();
+    const b = this.toTmp.copy(to).normalize();
     const axis = this.tmpV.crossVectors(a, b);
     const sin = axis.length();
     if (sin < 1e-9) {
@@ -244,14 +259,14 @@ export class GlobeCameraController {
 
   /** One frame of left-drag panning; leaves the axis in tmpV and returns the angle. */
   private panStep(drag: Drag): number {
-    const hit = this.hitAt(drag.x, drag.y);
+    const hit = this.hitAt(drag.x, drag.y, this.hitTmp);
     if (hit && drag.grab) {
       drag.pendingX = drag.pendingY = 0;
       return this.rotateRig(hit, drag.grab);
     }
     if (hit) {
       // Back on the globe after pixel panning: hold the new point from here on.
-      drag.grab = hit;
+      drag.grab = hit.clone();
       drag.pendingX = drag.pendingY = 0;
       this.tmpV.set(0, 0, 0);
       return 0;
@@ -268,9 +283,9 @@ export class GlobeCameraController {
     const viewH = this.dom.clientHeight || 1;
     const worldPerPx =
       (2 * this.distance * Math.tan((this.camera.fov * Math.PI) / 180 / 2)) / viewH;
-    const right = new Vector3().copy(X_AXIS).applyQuaternion(this.frame);
-    const fwd = new Vector3().copy(Y_AXIS).applyQuaternion(this.frame);
-    const up = new Vector3().copy(Z_AXIS).applyQuaternion(this.frame);
+    const right = this.rightTmp.copy(X_AXIS).applyQuaternion(this.frame);
+    const fwd = this.fwdTmp.copy(Y_AXIS).applyQuaternion(this.frame);
+    const up = this.upTmp.copy(Z_AXIS).applyQuaternion(this.frame);
     // The camera moves opposite to the drag: left for a drag right, forward for a drag down.
     const move = right.multiplyScalar(-dx).addScaledVector(fwd, dy);
     const px = move.length();
@@ -285,6 +300,7 @@ export class GlobeCameraController {
 
   private readonly onPointerDown = (e: PointerEvent) => {
     if (this.drag || (e.button !== 0 && e.button !== 2)) return;
+    this.rect = this.dom.getBoundingClientRect();
     this.velocity.set(0, 0, 0);
     this.zoomAnchor = null;
     this.drag = {
@@ -339,6 +355,7 @@ export class GlobeCameraController {
 
   private readonly onWheel = (e: WheelEvent) => {
     e.preventDefault();
+    this.rect = this.dom.getBoundingClientRect();
     const px = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1);
     const k = e.ctrlKey ? PINCH_ZOOM : WHEEL_ZOOM;
     this.targetDistance *= Math.exp(Math.max(-1, Math.min(1, px * k)));
