@@ -15,6 +15,11 @@ import { SET_COUNT, type PlanetSurface } from './surface';
  */
 const meshHeights = new WeakMap<PlanetSurface, Float32Array>();
 
+/** Ground heights per surface-mesh vertex (see `buildGlobeGeometry`), if built. */
+export function groundHeights(surface: PlanetSurface): Float32Array | undefined {
+  return meshHeights.get(surface);
+}
+
 /**
  * The displaced ground mesh (sea floor included; the ocean is a separate sphere), with vertex
  * colors, ground texture-set weights (`splatA` = sets 0-3, `splatB` = sets 4-7) and river
@@ -63,8 +68,8 @@ export function buildGlobeGeometry(surface: PlanetSurface): BufferGeometry {
 /**
  * Sea-level water sphere with the same tessellation as the ground, so coastlines line up.
  * `seaDepth` (per vertex) is the ground depth below sea level (world units; negative on land),
- * which drives the water's color, opacity and shoreline foam. Triangles well inside land are
- * dropped (they would always be hidden under the ground).
+ * which drives the water's color, opacity and shoreline foam. The index covers the whole
+ * sphere; `buildLodLayout` (lod.ts) drops the parts well inside land.
  */
 export function buildOceanGeometry(surface: PlanetSurface): BufferGeometry {
   const mesh = getSphereMesh(surface.meshFrequency);
@@ -87,21 +92,11 @@ export function buildOceanGeometry(surface: PlanetSurface): BufferGeometry {
     positions[3 * i + 1] = y * R;
     positions[3 * i + 2] = z * R;
   }
-  const ABOVE = -0.08;
-  const tris = mesh.triangles;
-  const kept: number[] = [];
-  for (let t = 0; t < tris.length; t += 3) {
-    const a = tris[t] as number;
-    const b = tris[t + 1] as number;
-    const c = tris[t + 2] as number;
-    if (Math.max(depth[a] as number, depth[b] as number, depth[c] as number) < ABOVE) continue;
-    kept.push(a, b, c);
-  }
   const geo = new BufferGeometry();
   geo.setAttribute('position', new BufferAttribute(positions, 3));
   geo.setAttribute('normal', new BufferAttribute(new Float32Array(mesh.centers), 3));
   geo.setAttribute('seaDepth', new BufferAttribute(depth, 1));
-  geo.setIndex(new BufferAttribute(new Uint32Array(kept), 1));
+  geo.setIndex(new BufferAttribute(new Uint32Array(mesh.triangles), 1));
   geo.computeBoundingSphere();
   return geo;
 }
