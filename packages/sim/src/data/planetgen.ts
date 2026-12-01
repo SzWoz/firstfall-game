@@ -4,20 +4,42 @@
  * Changing anything here changes generated maps: bump SIM_VERSION.
  */
 export const PLANETGEN = {
-  /** Geodesic grid subdivision: 10 * f^2 + 2 cells (16 -> 2562). */
-  gridFrequency: 16,
+  /**
+   * Body sizes as geodesic grid frequencies (10 * f^2 + 2 cells: 16 -> 2562, 28 -> 7842), picked
+   * with the given weights. Cells keep their size, so a bigger body has more cells, not bigger
+   * ones. Keyed by body kind so other kinds (moons) can get their own range.
+   */
+  sizes: {
+    planet: { frequencies: [16, 20, 24, 28], weights: [3, 3, 2, 2] },
+  },
+  /**
+   * The frequency the knobs below are tuned for (the smallest planet). On a body of frequency f
+   * every noise frequency on the unit sphere is multiplied by s = f / baseFrequency (or by
+   * s^continentScale for the continental-scale ones), so mountain ranges, biome patches, coasts
+   * and river wiggles keep their size in cells.
+   */
+  baseFrequency: 16,
+  /** Exponent of s for continental-scale features: continents grow a little with the planet. */
+  continentScale: 0.5,
+  /** Radius of a playable planet in the system view at the base frequency; grows with s. */
+  systemRadius: 0.6,
 
   /** Share of cells below sea level. */
   waterShare: 0.55,
-  /** Continents: one large main landmass, a few secondary ones and small islands. */
+  /**
+   * Continents: one large main landmass, a few secondary ones and small islands. Counts and
+   * radii (chords on the unit sphere) are for the base frequency; on a bigger planet counts are
+   * multiplied by s^countScale and radii by s^-radiusScale. Islands keep their size in cells and
+   * grow in number with the area; secondary continents grow in number and (in cells) in size.
+   */
   continents: {
-    main: { count: 1, radius: [0.75, 0.95] },
-    secondary: { count: [1, 3], radius: [0.35, 0.6] },
-    islands: { count: [3, 6], radius: [0.1, 0.2] },
+    main: { count: 1, radius: [0.75, 0.95], countScale: 0, radiusScale: 0.5 },
+    secondary: { count: [1, 3], radius: [0.35, 0.6], countScale: 1, radiusScale: 0.5 },
+    islands: { count: [3, 6], radius: [0.1, 0.2], countScale: 2, radiusScale: 1 },
   },
   /** How much the continent mask vs. free noise shapes elevation. */
   continentWeight: 0.6,
-  /** Domain warp strength, makes coastlines ragged. */
+  /** Domain warp strength (at the base frequency, divided by s), makes coastlines ragged. */
   warp: 0.3,
 
   /** Shares of land cells that become mountains and hills. */
@@ -66,8 +88,8 @@ export const PLANETGEN = {
    * highest-flow nodes become river polylines that are smoothed and given gentle meanders.
    */
   rivers: {
-    /** Frequency of the internal lattice; a multiple of gridFrequency keeps it aligned. */
-    latticeFrequency: 48,
+    /** Frequency of the internal lattice as a multiple of the grid frequency (keeps it aligned). */
+    latticeScale: 3,
     /**
      * Drainage runs over the height plus low-frequency noise of this amplitude (height units) and
      * frequency, so flow paths curve across gentle slopes instead of running straight.

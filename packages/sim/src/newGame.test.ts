@@ -10,14 +10,49 @@ import {
   cellsInRange,
   getGrid,
 } from './grid';
-import { reachableArea } from './mapgen';
+import {
+  generatePlanetMap,
+  nestCountFor,
+  pickFrequency,
+  reachableArea,
+  sizeScale,
+  systemRadiusFor,
+} from './mapgen';
 import { createNewGame } from './newGame';
+import { seedFrom } from './rng';
+import type { CellId } from './grid';
 import type { PlanetMap, River, TerrainId, Tile } from './types';
 
-const grid = getGrid(PLANETGEN.gridFrequency);
-const hexDistance = (a: number, b: number) => cellDistance(grid, a, b);
-const hexNeighbors = (a: number) => cellNeighbors(grid, a);
-const TOTAL = cellCountFor(PLANETGEN.gridFrequency);
+const SIZES = PLANETGEN.sizes.planet.frequencies;
+const gridOf = (map: PlanetMap) => getGrid(map.frequency);
+const hexDistance = (map: PlanetMap, a: CellId, b: CellId) => cellDistance(gridOf(map), a, b);
+const hexNeighbors = (map: PlanetMap, a: CellId) => cellNeighbors(gridOf(map), a);
+/** Cell count, and area relative to the smallest planet (feature counts scale with it). */
+const totalOf = (map: PlanetMap) => cellCountFor(map.frequency);
+const areaOf = (map: PlanetMap) => sizeScale(map.frequency) ** 2;
+
+describe('planet size', () => {
+  it('starts at the base frequency and picks every listed size, and only those', () => {
+    expect(Math.min(...SIZES)).toBe(PLANETGEN.baseFrequency);
+    const rng = { rngState: seedFrom('sizes') };
+    const seen = new Map<number, number>();
+    for (let i = 0; i < 400; i++) {
+      const f = pickFrequency(rng, 'planet');
+      seen.set(f, (seen.get(f) ?? 0) + 1);
+    }
+    expect([...seen.keys()].sort((a, b) => a - b)).toEqual([...SIZES]);
+    for (const n of seen.values()) expect(n).toBeGreaterThan(40);
+  });
+
+  it('gives bigger planets more nests and a bigger system-view radius', () => {
+    expect(nestCountFor(PLANETGEN.baseFrequency)).toBe(BALANCE.nestCount);
+    for (let i = 1; i < SIZES.length; i++) {
+      const [a, b] = [SIZES[i - 1] as number, SIZES[i] as number];
+      expect(nestCountFor(b)).toBeGreaterThanOrEqual(nestCountFor(a));
+      expect(systemRadiusFor(b)).toBeGreaterThan(systemRadiusFor(a));
+    }
+  });
+});
 
 describe('createNewGame', () => {
   it('is deterministic for a seed', () => {
@@ -36,34 +71,37 @@ describe('createNewGame', () => {
       const map = playable[0]?.map;
       expect(map).toBeDefined();
       if (!map) return;
-      expect(map.tiles).toHaveLength(TOTAL);
+      expect(SIZES).toContain(map.frequency);
+      expect(playable[0]?.radius).toBe(systemRadiusFor(map.frequency));
+      expect(map.tiles).toHaveLength(totalOf(map));
       map.tiles.forEach((t, i) => expect(t.cell).toBe(i));
       const city = s.cities[0];
       expect(city).toBeDefined();
       if (!city) return;
       expect(map.tiles[city.pos]?.ownerCityId).toBe(city.id);
       const nests = map.tiles.filter((t: Tile) => t.terrain === 'alienNest');
-      expect(nests.length).toBe(BALANCE.nestCount);
+      expect(nests.length).toBe(nestCountFor(map.frequency));
       const reach = reachableArea(map, city.pos);
       for (const n of nests) {
-        expect(hexDistance(n.cell, city.pos)).toBeGreaterThanOrEqual(
+        expect(hexDistance(map, n.cell, city.pos)).toBeGreaterThanOrEqual(
           BALANCE.minNestDistanceFromCity,
         );
         // Some land neighbor of each nest is reachable from the city.
-        expect(hexNeighbors(n.cell).some((c) => reach.has(c))).toBe(true);
+        expect(hexNeighbors(map, n.cell).some((c) => reach.has(c))).toBe(true);
       }
       expect(JSON.parse(JSON.stringify(s))).toEqual(s);
     },
   );
 
   describe('earth-like planet generation', () => {
-    const SEEDS = Array.from({ length: 40 }, (_, i) => `seed-${i}`);
+    // Every size, generated directly at that size; more seeds of the smallest (fastest) one.
+    const SEEDS = SIZES.flatMap((f, k) =>
+      Array.from({ length: k === 0 ? 10 : 6 }, (_, i) => ({ f, seed: `seed-${f}-${i}` })),
+    );
+    const generate = (f: number, seed: string) =>
+      generatePlanetMap({ rngState: seedFrom(seed) }, f);
     const TERRAIN_IDS = new Set(Object.keys(TERRAIN));
-    const games = SEEDS.map((seed) => {
-      const s = createNewGame(seed);
-      const map = s.system.planets.find((p) => p.playable)?.map as PlanetMap;
-      return { seed, s, map, start: s.cities[0]?.pos ?? 0 };
-    });
+    const games = SEEDS.map(({ f, seed }) => ({ f, seed, ...generate(f, seed) }));
     const count = (map: PlanetMap, ...ids: TerrainId[]) =>
       map.tiles.filter((t) => ids.includes(t.terrain)).length;
 
@@ -75,14 +113,16 @@ describe('createNewGame', () => {
 
     it('produces a mix of ocean, land and relief on every seed', () => {
       for (const { map } of games) {
+        const total = totalOf(map);
+        const a = areaOf(map);
         const water = count(map, 'water', 'deepWater');
-        expect(water / TOTAL).toBeGreaterThan(0.45);
-        expect(water / TOTAL).toBeLessThan(0.7);
-        expect(count(map, 'deepWater')).toBeGreaterThan(TOTAL * 0.4);
-        expect(count(map, 'plains')).toBeGreaterThan(100);
-        expect(count(map, 'forest')).toBeGreaterThan(50);
-        expect(count(map, 'hills')).toBeGreaterThan(30);
-        expect(count(map, 'mountains', 'snow')).toBeGreaterThan(30);
+        expect(water / total).toBeGreaterThan(0.45);
+        expect(water / total).toBeLessThan(0.7);
+        expect(count(map, 'deepWater')).toBeGreaterThan(total * 0.4);
+        expect(count(map, 'plains')).toBeGreaterThan(100 * a);
+        expect(count(map, 'forest')).toBeGreaterThan(50 * a);
+        expect(count(map, 'hills')).toBeGreaterThan(30 * a);
+        expect(count(map, 'mountains', 'snow')).toBeGreaterThan(30 * a);
         expect(count(map, 'sand')).toBeGreaterThan(0);
       }
     });
@@ -110,7 +150,9 @@ describe('createNewGame', () => {
           t !== undefined &&
           (t.terrain === 'mountains' || (t.terrain === 'snow' && t.elevation >= 0.45));
         const high = map.tiles.filter((t) => isHigh(t));
-        const linked = high.filter((t) => hexNeighbors(t.cell).some((n) => isHigh(map.tiles[n])));
+        const linked = high.filter((t) =>
+          hexNeighbors(map, t.cell).some((n) => isHigh(map.tiles[n])),
+        );
         expect(linked.length / high.length).toBeGreaterThan(0.75);
       }
     });
@@ -123,11 +165,11 @@ describe('createNewGame', () => {
         r.path[3 * i + 2] as number,
       ];
       const tileAt = (map: PlanetMap, p: readonly number[]) =>
-        map.tiles[cellAtDirection(grid, p[0] as number, p[1] as number, p[2] as number)];
+        map.tiles[cellAtDirection(gridOf(map), p[0] as number, p[1] as number, p[2] as number)];
 
       it('are well-formed polylines on the sphere, widening and descending downstream', () => {
         for (const { map } of games) {
-          expect(map.rivers.length).toBeGreaterThanOrEqual(3);
+          expect(map.rivers.length).toBeGreaterThanOrEqual(3 * areaOf(map));
           for (const r of map.rivers) {
             const n = r.width.length;
             expect(n).toBeGreaterThanOrEqual(2);
@@ -197,7 +239,11 @@ describe('createNewGame', () => {
             }
           }
           const marked = map.tiles.filter((t) => t.hasRiver);
-          expect(marked.length).toBeGreaterThan(30);
+          expect(marked.length).toBeGreaterThan(30 * areaOf(map));
+          // River density per land cell stays similar on every size.
+          const land = totalOf(map) - count(map, 'water', 'deepWater');
+          expect(marked.length / land).toBeGreaterThan(0.03);
+          expect(marked.length / land).toBeLessThan(0.15);
           for (const t of marked) {
             expect(crossed.has(t.cell)).toBe(true);
             expect(isWater(t)).toBe(false);
@@ -207,9 +253,10 @@ describe('createNewGame', () => {
 
       it('stay compact', () => {
         for (const { map } of games) {
-          const points = map.rivers.reduce((a, r) => a + r.width.length, 0);
-          expect(points).toBeLessThan(600);
-          expect(JSON.stringify(map.rivers).length).toBeLessThan(25_000);
+          const a = areaOf(map);
+          const points = map.rivers.reduce((sum, r) => sum + r.width.length, 0);
+          expect(points).toBeLessThan(600 * a);
+          expect(JSON.stringify(map.rivers).length).toBeLessThan(25_000 * a);
         }
       });
 
@@ -224,12 +271,16 @@ describe('createNewGame', () => {
       it('are a few major systems with some tributaries, not a dense web', () => {
         let tributaries = 0;
         for (const { map } of games) {
-          expect(map.rivers.length).toBeLessThanOrEqual(16);
-          const total = map.rivers.reduce((a, r) => a + lengthOf(r), 0);
+          // Unit-sphere lengths shrink with 1 / s for the same length in cells.
+          const s = sizeScale(map.frequency);
+          const a = areaOf(map);
+          expect(map.rivers.length).toBeLessThanOrEqual(16 * a);
+          // Total length in smallest-planet units, per smallest-planet area.
+          const total = (map.rivers.reduce((sum, r) => sum + lengthOf(r), 0) * s) / a;
           expect(total).toBeGreaterThan(2);
           expect(total).toBeLessThan(8);
           // No stubs: every river is at least a couple of cells long.
-          for (const r of map.rivers) expect(lengthOf(r)).toBeGreaterThan(0.05);
+          for (const r of map.rivers) expect(lengthOf(r) * s).toBeGreaterThan(0.05);
           const points = new Set<string>();
           for (const r of map.rivers)
             for (let i = 0; i + 1 < r.width.length; i++) points.add(point(r, i).join(','));
@@ -246,7 +297,7 @@ describe('createNewGame', () => {
         for (const { map } of games) {
           for (const r of map.rivers) {
             const len = lengthOf(r);
-            if (len < 0.15) continue;
+            if (len * sizeScale(map.frequency) < 0.15) continue;
             sum += len / dist(point(r, 0), point(r, r.width.length - 1));
             count++;
           }
@@ -267,7 +318,7 @@ describe('createNewGame', () => {
         };
         const side = (a: number[], b: number[], c: number[]) =>
           Math.sign((b[0]! - a[0]!) * (c[1]! - a[1]!) - (b[1]! - a[1]!) * (c[0]! - a[0]!));
-        for (const { map } of games.slice(0, 10)) {
+        for (const { map } of [...games.slice(0, 4), ...games.slice(-4)]) {
           const segs: { a: number[]; b: number[]; r: number; i: number }[] = [];
           map.rivers.forEach((r, ri) => {
             for (let i = 0; i + 1 < r.width.length; i++)
@@ -315,7 +366,7 @@ describe('createNewGame', () => {
     });
 
     it('keeps the merged terrain mix in sane ranges', () => {
-      const land = (map: PlanetMap) => TOTAL - count(map, 'water', 'deepWater');
+      const land = (map: PlanetMap) => totalOf(map) - count(map, 'water', 'deepWater');
       for (const { map } of games) {
         const share = (...ids: TerrainId[]) => count(map, ...ids) / land(map);
         expect(share('mountains', 'snow')).toBeGreaterThan(0.03);
@@ -339,7 +390,7 @@ describe('createNewGame', () => {
         let same = 0;
         let pairs = 0;
         for (const t of map.tiles) {
-          for (const n of hexNeighbors(t.cell)) {
+          for (const n of hexNeighbors(map, t.cell)) {
             const nt = map.tiles[n];
             if (!nt) continue;
             pairs++;
@@ -354,13 +405,13 @@ describe('createNewGame', () => {
     it('starts on hospitable plains with forest and mineable land nearby', () => {
       for (const { map, start } of games) {
         expect(map.tiles[start]?.terrain).toBe('plains');
-        for (const n of hexNeighbors(start)) {
+        for (const n of hexNeighbors(map, start)) {
           expect(TERRAIN[map.tiles[n]?.terrain ?? 'water'].moveCost).not.toBeNull();
         }
-        const around = cellsInRange(grid, start, 3).map((h) => map.tiles[h]?.terrain);
+        const around = cellsInRange(gridOf(map), start, 3).map((h) => map.tiles[h]?.terrain);
         expect(around.some((t) => t === 'hills' || t === 'mountains')).toBe(true);
         expect(reachableArea(map, start).size).toBeGreaterThanOrEqual(
-          TOTAL * PLANETGEN.minStartReach,
+          totalOf(map) * PLANETGEN.minStartReach,
         );
       }
     });
@@ -368,20 +419,25 @@ describe('createNewGame', () => {
     it('places every nest far from the city and reachable by land', () => {
       for (const { map, start } of games) {
         const nests = map.tiles.filter((t) => t.terrain === 'alienNest');
-        expect(nests).toHaveLength(BALANCE.nestCount);
+        expect(nests).toHaveLength(nestCountFor(map.frequency));
         const reach = reachableArea(map, start);
         for (const n of nests) {
-          expect(hexDistance(n.cell, start)).toBeGreaterThanOrEqual(
+          expect(hexDistance(map, n.cell, start)).toBeGreaterThanOrEqual(
             BALANCE.minNestDistanceFromCity,
           );
-          expect(hexNeighbors(n.cell).some((h) => reach.has(h))).toBe(true);
+          expect(hexNeighbors(map, n.cell).some((h) => reach.has(h))).toBe(true);
         }
       }
     });
 
-    it('is deterministic per seed', () => {
-      for (const { seed, s } of games.slice(0, 5)) {
-        expect(JSON.stringify(createNewGame(seed))).toBe(JSON.stringify(s));
+    it('is deterministic per seed and size', () => {
+      for (const f of SIZES) {
+        const g = games.find((x) => x.f === f) as (typeof games)[number];
+        expect(g.map.frequency).toBe(f);
+        expect(g.map.tiles).toHaveLength(cellCountFor(f));
+        expect(JSON.stringify(generate(f, g.seed))).toBe(
+          JSON.stringify({ map: g.map, start: g.start }),
+        );
       }
     });
   });

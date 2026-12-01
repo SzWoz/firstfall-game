@@ -13,7 +13,7 @@ import { CellOverlay } from './planet/CellOverlay';
 import { cellAnchor } from './planet/geometry';
 import { Globe } from './planet/Globe';
 import { modelScale, structureHeight } from './planet/placement';
-import { createSurface, PLANET_RADIUS } from './planet/surface';
+import { BASE_PLANET_RADIUS, createSurface, planetRadius } from './planet/surface';
 import { Structures } from './Structures';
 import { UnitMesh } from './UnitMesh';
 
@@ -39,10 +39,19 @@ function surfaceSignature(map: PlanetMap): string {
     .join('|')}`;
 }
 
-const MIN_DISTANCE = PLANET_RADIUS + 3;
-const MAX_DISTANCE = PLANET_RADIUS * 4;
-/** Sun position in camera space: from the upper left at a low angle, so relief casts shading. */
-const SUN_OFFSET = new Vector3(-70, 45, 15);
+/** Closest zoom: this high above sea level (world units, same on every planet). */
+const MIN_HEIGHT = 3;
+/** Initial height above sea level (world units). */
+const START_HEIGHT = BASE_PLANET_RADIUS * 1.1;
+/** Farthest zoom, in planet radii from the center. */
+const MAX_DISTANCE = 4;
+/** The view starts tilting towards the horizon below this height above MIN_HEIGHT. */
+const TILT_RANGE = BASE_PLANET_RADIUS * 0.9;
+/**
+ * Sun position in camera space per unit of planet radius: from the upper left at a low angle, so
+ * relief casts shading.
+ */
+const SUN_OFFSET = new Vector3(-70, 45, 15).divideScalar(BASE_PLANET_RADIUS);
 /** How far the view tilts towards the horizon at the closest zoom (radians). */
 const MAX_TILT = 1.05;
 
@@ -62,32 +71,35 @@ function CameraRig({ focus }: { focus: CellId | undefined }) {
     (s) => s.game?.system.planets.find((p) => p.id === s.activePlanetId)?.map,
   );
   const frequency = map?.frequency;
+  const R = map ? planetRadius(map) : BASE_PLANET_RADIUS;
 
   useEffect(() => {
     if (frequency === undefined) return;
     const [x, y, z] = focus !== undefined ? cellCenter(getGrid(frequency), focus) : [0, 0, 1];
-    // Look at the focus from above and slightly south, so north stays up.
-    const dir = new Vector3(x, y - 0.25, z).normalize();
-    orbitCamera.position.copy(dir.multiplyScalar(PLANET_RADIUS * 2.1));
+    // Look at the focus from above and slightly south (the same ground distance on every
+    // planet), so north stays up.
+    const dir = new Vector3(x, y - (0.25 * BASE_PLANET_RADIUS) / R, z).normalize();
+    // Start at the same height above the ground on every planet, so cells look the same size.
+    orbitCamera.position.copy(dir.multiplyScalar(R + START_HEIGHT));
     orbitCamera.lookAt(0, 0, 0);
     controls.current?.update();
-  }, [orbitCamera, focus, frequency]);
+  }, [orbitCamera, focus, frequency, R]);
 
   // Runs after drei updates the controls (priority -1).
   useFrame(({ camera }) => {
     const c = controls.current;
     if (c) {
-      const height = orbitCamera.position.length() - PLANET_RADIUS;
-      c.rotateSpeed = Math.min(1, Math.max(0.05, height / (PLANET_RADIUS * 1.6)));
+      const height = orbitCamera.position.length() - R;
+      // Ground speed per dragged pixel ~ rotateSpeed * R: proportional to the height everywhere.
+      c.rotateSpeed = Math.min(1, Math.max(0.05, height / (R * 1.6)));
       camera.position.copy(orbitCamera.position);
       camera.quaternion.copy(orbitCamera.quaternion);
       // Close to the ground, swing the camera around the ground point it looks at, towards the
       // horizon, so relief is visible and the focus stays in the middle of the screen.
-      const close =
-        1 - Math.min(1, (height - (MIN_DISTANCE - PLANET_RADIUS)) / (PLANET_RADIUS * 0.9));
+      const close = 1 - Math.min(1, (height - MIN_HEIGHT) / TILT_RANGE);
       const tilt = MAX_TILT * close ** 1.5;
       if (tilt > 1e-3) {
-        const pivot = camera.position.clone().setLength(PLANET_RADIUS);
+        const pivot = camera.position.clone().setLength(R);
         const right = new Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
         camera.position.sub(pivot).applyAxisAngle(right, tilt).add(pivot);
         camera.lookAt(pivot);
@@ -95,7 +107,12 @@ function CameraRig({ focus }: { focus: CellId | undefined }) {
     }
     // The sun follows the camera from above-left so the visible side is always lit.
     const s = sun.current;
-    if (s) s.position.copy(SUN_OFFSET).applyQuaternion(camera.quaternion).add(camera.position);
+    if (s)
+      s.position
+        .copy(SUN_OFFSET)
+        .multiplyScalar(R)
+        .applyQuaternion(camera.quaternion)
+        .add(camera.position);
   });
 
   return (
@@ -107,8 +124,8 @@ function CameraRig({ focus }: { focus: CellId | undefined }) {
         enablePan={false}
         enableDamping
         dampingFactor={0.08}
-        minDistance={MIN_DISTANCE}
-        maxDistance={MAX_DISTANCE}
+        minDistance={R + MIN_HEIGHT}
+        maxDistance={R * MAX_DISTANCE}
         zoomSpeed={0.8}
       />
       <directionalLight ref={sun} intensity={3} color="#fff4e0" />

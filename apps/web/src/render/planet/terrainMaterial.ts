@@ -10,7 +10,7 @@
 import { Color, MeshStandardMaterial } from 'three';
 import { ROCK_SET, SNOW_SET, TEXTURE_LAYERS, TEXTURE_SETS } from '../terrain/looks';
 import type { GroundTextures } from '../terrain/textureArrays';
-import { LAND_SCALE, PLANET_RADIUS, SET_COUNT } from './surface';
+import { LAND_SCALE, SET_COUNT } from './surface';
 
 const LAYER_COUNT = TEXTURE_LAYERS.length;
 
@@ -118,7 +118,11 @@ const NOISE_GLSL = /* glsl */ `
   }
 `;
 
-export function createTerrainMaterial(textures: GroundTextures): MeshStandardMaterial {
+/** `radius`: the globe's sea-level radius (PlanetSurface.radius). */
+export function createTerrainMaterial(
+  textures: GroundTextures,
+  radius: number,
+): MeshStandardMaterial {
   const mat = new MeshStandardMaterial({ vertexColors: true, roughness: 0.93, metalness: 0 });
   const pad = (xs: number[]) => [...xs, ...Array<number>(SET_COUNT - xs.length).fill(0)];
   let base = 0;
@@ -126,7 +130,7 @@ export function createTerrainMaterial(textures: GroundTextures): MeshStandardMat
   const tints = TEXTURE_SETS.map((set) => new Color(set.tint));
   while (tints.length < SET_COUNT) tints.push(new Color(1, 1, 1));
   mat.onBeforeCompile = (shader) => {
-    shader.uniforms.uRadius = { value: PLANET_RADIUS };
+    shader.uniforms.uRadius = { value: radius };
     shader.uniforms.uLandScale = { value: LAND_SCALE };
     shader.uniforms.uGroundColor = { value: textures.color };
     shader.uniforms.uGroundNormal = { value: textures.normal };

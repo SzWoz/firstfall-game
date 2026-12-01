@@ -19,9 +19,9 @@
 import { cellAtDirection, cellsInRange, type CellId, type SphereGrid } from '@firstfall/sim/grid';
 import { makeFractalNoise, subSeed } from '@firstfall/sim/noise';
 import type { PlanetMap } from '@firstfall/sim/types';
-import { LAND_SCALE, PLANET_RADIUS } from './surface';
+import { BASE_PLANET_RADIUS, LAND_SCALE } from './surface';
 
-/** Tuning knobs (world units: planet radius 20, a cell is ~1.4 across). */
+/** Tuning knobs (world units: a cell is ~1.4 across on every planet). */
 export const RIVER_LOOK = {
   /** Dense course spacing along the river. */
   step: 0.06,
@@ -102,17 +102,22 @@ const pointKey = (p: readonly number[], i: number) => `${p[3 * i]},${p[3 * i + 1
 
 /**
  * Builds the river courses and the carver. `ground(x, y, z)` is the uncarved ground height
- * (world units) at a unit direction; `cellSpacing` is in world units.
+ * (world units) at a unit direction; `radius` (the globe's sea-level radius) and `cellSpacing`
+ * are in world units.
  */
 export function createRiverCarver(
   map: PlanetMap,
   grid: SphereGrid,
+  radius: number,
   cellSpacing: number,
   ground: (x: number, y: number, z: number) => number,
 ): RiverCarver {
   const L = RIVER_LOOK;
   const seed = map.detailSeed;
-  const jitter = makeFractalNoise(subSeed(seed, 24), { frequency: 30, octaves: 2 });
+  const jitter = makeFractalNoise(subSeed(seed, 24), {
+    frequency: (30 * radius) / BASE_PLANET_RADIUS,
+    octaves: 2,
+  });
   const meanderNoise = makeFractalNoise(subSeed(seed, 25), { frequency: 1, octaves: 2 });
   const rivers = map.rivers.filter((r) => r.width.length >= 2);
   const halfOf = (w: number) => cellSpacing * (L.halfBase + L.halfScale * w ** L.halfPower);
@@ -161,7 +166,7 @@ export function createRiverCarver(
       const dx = P[3 * i + 3]! - P[3 * i]!;
       const dy = P[3 * i + 4]! - P[3 * i + 1]!;
       const dz = P[3 * i + 5]! - P[3 * i + 2]!;
-      const chord = Math.sqrt(dx * dx + dy * dy + dz * dz) * PLANET_RADIUS;
+      const chord = Math.sqrt(dx * dx + dy * dy + dz * dz) * radius;
       const m = Math.max(1, Math.ceil(chord / L.step));
       for (let s = 0; s < m; s++) {
         const t = s / m;
@@ -201,7 +206,7 @@ export function createRiverCarver(
           raw[3 * i + 1]! - raw[3 * i - 2]!,
           raw[3 * i + 2]! - raw[3 * i - 1]!,
         ) *
-          PLANET_RADIUS;
+          radius;
     }
     const rawTotal = rawAlong[count - 1]!;
     const pts = new Float64Array(3 * count);
@@ -248,7 +253,7 @@ export function createRiverCarver(
         (amp *
           (Math.sin(6.2831853 * phase + phase0 + 3 * irregular) +
             0.3 * Math.sin(6.2831853 * 2.3 * phase + 1.7 * phase0))) /
-        PLANET_RADIUS;
+        radius;
       let ox = sx * off;
       let oy = sy * off;
       let oz = sz * off;
@@ -286,7 +291,7 @@ export function createRiverCarver(
             points[3 * i]! - points[3 * i - 3]!,
             points[3 * i + 1]! - points[3 * i - 2]!,
             points[3 * i + 2]! - points[3 * i - 1]!,
-          ) * PLANET_RADIUS;
+          ) * radius;
       }
       along[i] = dist;
       const w = widths[i]!;
@@ -356,7 +361,7 @@ export function createRiverCarver(
   });
 
   // Bucket segments by every cell whose Voronoi region may lie within their reach.
-  const spacingUnit = cellSpacing / PLANET_RADIUS;
+  const spacingUnit = cellSpacing / radius;
   const buckets = new Map<CellId, number[]>();
   let hint: CellId = 0;
   for (const s of segs) {
@@ -365,7 +370,7 @@ export function createRiverCarver(
     const mz = P[3 * s + 2]! + P[3 * s + 5]!;
     hint = cellAtDirection(grid, mx, my, mz, hint);
     const wr = Math.max(L.wetMin, Math.max(H[s]!, H[s + 1]!) + L.wetReach);
-    const reach = (Math.max(V[s]!, V[s + 1]!, wr) + L.step) / PLANET_RADIUS;
+    const reach = (Math.max(V[s]!, V[s + 1]!, wr) + L.step) / radius;
     const k = Math.ceil(reach / spacingUnit + 0.75);
     for (const c of cellsInRange(grid, hint, k)) {
       let b = buckets.get(c);
@@ -407,7 +412,7 @@ export function createRiverCarver(
         const qx = px - bx * t;
         const qy = py - by * t;
         const qz = pz - bz * t;
-        const d = Math.sqrt(qx * qx + qy * qy + qz * qz) * PLANET_RADIUS;
+        const d = Math.sqrt(qx * qx + qy * qy + qz * qz) * radius;
         const e = H[s]! + (H[s + 1]! - H[s]!) * t;
         const R = V[s]! + (V[s + 1]! - V[s]!) * t;
         const wr = Math.max(L.wetMin, e + L.wetReach);

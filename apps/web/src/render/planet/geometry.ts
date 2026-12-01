@@ -7,10 +7,7 @@ import {
   type CellId,
   type Vec3,
 } from '@firstfall/sim/grid';
-import { PLANET_RADIUS, SET_COUNT, type PlanetSurface } from './surface';
-
-/** Subdivision of the rendered surface mesh (vertices ~ 10 * f^2). */
-export const SURFACE_FREQUENCY = 128;
+import { SET_COUNT, type PlanetSurface } from './surface';
 
 /**
  * The displaced ground mesh (sea floor included; the ocean is a separate sphere), with vertex
@@ -18,7 +15,7 @@ export const SURFACE_FREQUENCY = 128;
  * wetness (`wet`, 0..1, darkens banks and beds).
  */
 export function buildGlobeGeometry(surface: PlanetSurface): BufferGeometry {
-  const mesh = getSphereMesh(SURFACE_FREQUENCY);
+  const mesh = getSphereMesh(surface.meshFrequency);
   const count = mesh.vertexCount;
   const positions = new Float32Array(3 * count);
   const colors = new Float32Array(3 * count);
@@ -61,10 +58,11 @@ export function buildGlobeGeometry(surface: PlanetSurface): BufferGeometry {
  * dropped (they would always be hidden under the ground).
  */
 export function buildOceanGeometry(surface: PlanetSurface): BufferGeometry {
-  const mesh = getSphereMesh(SURFACE_FREQUENCY);
+  const mesh = getSphereMesh(surface.meshFrequency);
   const count = mesh.vertexCount;
   const positions = new Float32Array(3 * count);
   const depth = new Float32Array(count);
+  const R = surface.radius;
   let hint: CellId = 0;
   for (let i = 0; i < count; i++) {
     const x = mesh.centers[3 * i] as number;
@@ -72,9 +70,9 @@ export function buildOceanGeometry(surface: PlanetSurface): BufferGeometry {
     const z = mesh.centers[3 * i + 2] as number;
     depth[i] = -surface.sample(x, y, z, hint, false).height;
     hint = surface.cellAt(x, y, z, hint);
-    positions[3 * i] = x * PLANET_RADIUS;
-    positions[3 * i + 1] = y * PLANET_RADIUS;
-    positions[3 * i + 2] = z * PLANET_RADIUS;
+    positions[3 * i] = x * R;
+    positions[3 * i + 1] = y * R;
+    positions[3 * i + 2] = z * R;
   }
   const ABOVE = -0.08;
   const tris = mesh.triangles;
@@ -245,6 +243,7 @@ export function buildRiverGeometry(surface: PlanetSurface): BufferGeometry {
   const halfW: number[] = [];
   const index: number[] = [];
   const cols = RIBBON.across + 1;
+  const R = surface.radius;
   const p = new Vector3();
   const next = new Vector3();
   const prev = new Vector3();
@@ -290,18 +289,18 @@ export function buildRiverGeometry(surface: PlanetSurface): BufferGeometry {
       const joinFade =
         course.joinHalf === null ? 0 : (a - fadeStart) / Math.max(1e-6, end - fadeStart);
       const f = Math.min(1, Math.max(0, joinFade, (a - seaFrom) / RIBBON.seaFade));
-      const rc = PLANET_RADIUS + Math.max(w, sc.height + RIBBON.lift);
+      const rc = R + Math.max(w, sc.height + RIBBON.lift);
       mid.copy(p).multiplyScalar(rc);
       for (let c = 0; c < cols; c++) {
         const u = c / RIBBON.across;
         const off = (2 * u - 1) * rh;
         q.copy(p)
-          .addScaledVector(side, off / PLANET_RADIUS)
+          .addScaledVector(side, off / R)
           .normalize();
         const s = surface.sample(q.x, q.y, q.z, hint, false);
         hint = surface.cellAt(q.x, q.y, q.z, hint);
         // At the water level, or draped over ground that rises above it.
-        const r = PLANET_RADIUS + Math.max(w, s.height + RIBBON.lift);
+        const r = R + Math.max(w, s.height + RIBBON.lift);
         pos.push(q.x * r, q.y * r, q.z * r);
         nrm.push(q.x, q.y, q.z);
         uv.push(u, a);

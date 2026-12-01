@@ -108,6 +108,31 @@ function randomDirection(rng: RngHolder): [number, number, number] {
   }
 }
 
+/** Kinds of bodies with a surface map; each has its own size range in `PLANETGEN.sizes`. */
+export type BodySizeKind = keyof typeof PLANETGEN.sizes;
+
+/** Picks a body's grid frequency (its size) from the weighted sizes of its kind. */
+export function pickFrequency(rng: RngHolder, kind: BodySizeKind = 'planet'): number {
+  const { frequencies, weights } = PLANETGEN.sizes[kind];
+  const total = weights.reduce((a, w) => a + w, 0);
+  let r = random(rng) * total;
+  for (let i = 0; i < frequencies.length; i++) {
+    r -= weights[i] as number;
+    if (r < 0) return frequencies[i] as number;
+  }
+  return frequencies[frequencies.length - 1] as number;
+}
+
+/** Linear size of a map relative to the smallest planet: frequency / PLANETGEN.baseFrequency. */
+export const sizeScale = (frequency: number) => frequency / PLANETGEN.baseFrequency;
+
+/** Nests on a map of this frequency: more on bigger planets. */
+export const nestCountFor = (frequency: number) =>
+  Math.max(1, Math.round(BALANCE.nestCount * sizeScale(frequency)));
+
+/** Radius of a playable planet in the system view. */
+export const systemRadiusFor = (frequency: number) => PLANETGEN.systemRadius * sizeScale(frequency);
+
 const randomIn = (rng: RngHolder, [lo, hi]: readonly [number, number]) =>
   lo + random(rng) * (hi - lo);
 const countIn = (rng: RngHolder, c: number | readonly [number, number]) =>
@@ -119,16 +144,21 @@ interface Cap {
   r: number;
 }
 
-function makeContinents(rng: RngHolder): Cap[] {
+/** Continent caps; `scale` is the map's linear size (sizeScale). */
+function makeContinents(rng: RngHolder, scale: number): Cap[] {
   const caps: Cap[] = [];
   for (const kind of [
     PLANETGEN.continents.main,
     PLANETGEN.continents.secondary,
     PLANETGEN.continents.islands,
   ]) {
-    const n = countIn(rng, kind.count);
+    const k = scale ** kind.countScale;
+    const count: readonly [number, number] =
+      typeof kind.count === 'number' ? [kind.count, kind.count] : kind.count;
+    const n = countIn(rng, [Math.round(count[0] * k), Math.round(count[1] * k)]);
+    const shrink = scale ** -kind.radiusScale;
     for (let i = 0; i < n; i++)
-      caps.push({ c: randomDirection(rng), r: randomIn(rng, kind.radius) });
+      caps.push({ c: randomDirection(rng), r: randomIn(rng, kind.radius) * shrink });
   }
   return caps;
 }
@@ -233,25 +263,28 @@ function towards(a: Vec3, b: Vec3, reach: number): Vec3 {
  */
 function generateTerrain(rng: RngHolder, frequency: number): PlanetMap {
   const grid = getGrid(frequency);
-  const caps = makeContinents(rng);
+  // Bigger planets: features keep their size in cells (see PLANETGEN.baseFrequency).
+  const s = sizeScale(frequency);
+  const sc = s ** PLANETGEN.continentScale;
+  const caps = makeContinents(rng, s);
   const seeds = Array.from({ length: 9 }, () => randomSeed(rng));
-  const elevNoise = makeFractalNoise(seeds[0] as number, { frequency: 1.4, octaves: 6 });
-  const warpX = makeFractalNoise(seeds[1] as number, { frequency: 1.1, octaves: 3 });
-  const warpY = makeFractalNoise(seeds[2] as number, { frequency: 1.1, octaves: 3 });
-  const warpZ = makeFractalNoise(seeds[3] as number, { frequency: 1.1, octaves: 3 });
+  const elevNoise = makeFractalNoise(seeds[0] as number, { frequency: 1.4 * sc, octaves: 6 });
+  const warpX = makeFractalNoise(seeds[1] as number, { frequency: 1.1 * s, octaves: 3 });
+  const warpY = makeFractalNoise(seeds[2] as number, { frequency: 1.1 * s, octaves: 3 });
+  const warpZ = makeFractalNoise(seeds[3] as number, { frequency: 1.1 * s, octaves: 3 });
   const ridgeNoise = makeRidgedNoise(seeds[4] as number, {
-    frequency: PLANETGEN.ridgeFrequency,
+    frequency: PLANETGEN.ridgeFrequency * s,
     octaves: PLANETGEN.ridgeOctaves,
   });
-  const moistNoise = makeFractalNoise(seeds[5] as number, { frequency: 1.3, octaves: 4 });
-  const tempNoise = makeFractalNoise(seeds[6] as number, { frequency: 1.2, octaves: 2 });
-  const beachNoise = makeFractalNoise(seeds[7] as number, { frequency: 4, octaves: 1 });
+  const moistNoise = makeFractalNoise(seeds[5] as number, { frequency: 1.3 * s, octaves: 4 });
+  const tempNoise = makeFractalNoise(seeds[6] as number, { frequency: 1.2 * s, octaves: 2 });
+  const beachNoise = makeFractalNoise(seeds[7] as number, { frequency: 4 * s, octaves: 1 });
   const riverSeed = seeds[8] as number;
   const detailSeed = randomSeed(rng);
 
   /** Raw elevation and ridge value of the continuous field at a unit-sphere point. */
   const fieldAt = (x: number, y: number, z: number): [elev: number, ridge: number] => {
-    const w = PLANETGEN.warp;
+    const w = PLANETGEN.warp / s;
     let wx = x + w * warpX(x, y, z);
     let wy = y + w * warpY(x, y, z);
     let wz = z + w * warpZ(x, y, z);
@@ -497,6 +530,7 @@ function generateTerrain(rng: RngHolder, frequency: number): PlanetMap {
   // Rivers over the continuous surface: the same height bands as the cells, but smooth.
   const { rivers, cells: riverCells } = traceRivers({
     grid,
+    scale: s,
     seed: riverSeed,
     isWater: (id) => isWaterId((cells[id] as Cell).terrain),
     rain: (id) => 0.4 + (cells[id] as Cell).moist,
@@ -581,17 +615,15 @@ function placeNests(rng: RngHolder, map: PlanetMap, start: CellId): void {
       .filter(
         (t) =>
           (t.terrain === 'plains' || t.terrain === 'forest' || t.terrain === 'swamp') &&
-          cellDistance(grid, t.cell, start) >= BALANCE.minNestDistanceFromCity,
+          // From the start: one cached BFS instead of one per candidate.
+          cellDistance(grid, start, t.cell) >= BALANCE.minNestDistanceFromCity,
       ),
   );
+  const nestCount = nestCountFor(map.frequency);
   const placed: CellId[] = [];
-  for (
-    let spacing = BALANCE.minNestSpacing;
-    spacing >= 1 && placed.length < BALANCE.nestCount;
-    spacing--
-  ) {
+  for (let spacing = BALANCE.minNestSpacing; spacing >= 1 && placed.length < nestCount; spacing--) {
     for (const t of candidates) {
-      if (placed.length >= BALANCE.nestCount) break;
+      if (placed.length >= nestCount) break;
       if (placed.some((p) => cellDistance(grid, p, t.cell) < spacing)) continue;
       placed.push(t.cell);
     }
@@ -603,9 +635,11 @@ function placeNests(rng: RngHolder, map: PlanetMap, start: CellId): void {
   }
 }
 
-/** Generates a playable planet surface and the city start cell. */
-export function generatePlanetMap(rng: RngHolder): { map: PlanetMap; start: CellId } {
-  const frequency = PLANETGEN.gridFrequency;
+/** Generates a playable planet surface of the given grid frequency and the city start cell. */
+export function generatePlanetMap(
+  rng: RngHolder,
+  frequency: number,
+): { map: PlanetMap; start: CellId } {
   for (const strict of [true, false]) {
     for (let attempt = 0; attempt < 8; attempt++) {
       const map = generateTerrain(rng, frequency);

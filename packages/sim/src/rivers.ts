@@ -26,6 +26,8 @@ import type { River } from './types';
 export interface RiverInput {
   /** The game grid. */
   grid: SphereGrid;
+  /** Linear size of the map relative to the base frequency; noise frequencies are scaled by it. */
+  scale: number;
   /** Whether a game cell is standing water (sea or lake). */
   isWater: (cell: CellId) => boolean;
   /** Continuous surface height (Tile.elevation units, >= 0) of a land point on the unit sphere. */
@@ -165,7 +167,8 @@ function catmullRom(a: Vec, b: Vec, c: Vec, d: Vec, t: number): Vec {
 
 export function traceRivers(input: RiverInput): RiverResult {
   const P = PLANETGEN.rivers;
-  const lat = getGrid(P.latticeFrequency);
+  const lat = getGrid(input.grid.frequency * P.latticeScale);
+  const s = input.scale;
   const n = lat.cellCount;
   const C = lat.centers;
   const px = (i: number) => C[3 * i] as number;
@@ -176,7 +179,7 @@ export function traceRivers(input: RiverInput): RiverResult {
   // Sample the lattice. Drainage runs over the height plus a low-frequency bias, so flow paths
   // curve across gentle slopes instead of running straight down the lattice.
   const drainBias = makeFractalNoise(subSeed(input.seed, 1), {
-    frequency: P.drainNoiseFrequency,
+    frequency: P.drainNoiseFrequency * s,
     octaves: 2,
   });
   const cellOf = new Int32Array(n);
@@ -349,15 +352,15 @@ export function traceRivers(input: RiverInput): RiverResult {
   // Large-scale wandering: one smooth tangential displacement field for every river node, so
   // neighboring rivers bend together and never fold over each other.
   const warpX = makeFractalNoise(subSeed(input.seed, 2), {
-    frequency: P.warpFrequency,
+    frequency: P.warpFrequency * s,
     octaves: 2,
   });
   const warpY = makeFractalNoise(subSeed(input.seed, 3), {
-    frequency: P.warpFrequency,
+    frequency: P.warpFrequency * s,
     octaves: 2,
   });
   const warpZ = makeFractalNoise(subSeed(input.seed, 4), {
-    frequency: P.warpFrequency,
+    frequency: P.warpFrequency * s,
     octaves: 2,
   });
   const warped = new Map<number, Vec>();
@@ -398,12 +401,12 @@ export function traceRivers(input: RiverInput): RiverResult {
   };
 
   const phaseNoise = makeFractalNoise(subSeed(input.seed, 5), {
-    frequency: P.meanderNoiseFrequency,
+    frequency: P.meanderNoiseFrequency * s,
     octaves: 2,
   });
   // Amplitude varies more slowly, so calm reaches alternate with strongly meandering ones.
   const ampNoise = makeFractalNoise(subSeed(input.seed, 6), {
-    frequency: P.meanderNoiseFrequency / 2,
+    frequency: (P.meanderNoiseFrequency * s) / 2,
     octaves: 2,
   });
   const [lambda0, lambda1] = P.meanderWavelength;

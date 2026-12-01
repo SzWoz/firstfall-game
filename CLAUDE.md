@@ -96,6 +96,8 @@ In dev builds, the web store is exposed as `window.__firstfall` (`getState()`, `
    range, corners, direction -> cell) is in `sim/grid.ts`, built from `frequency` with exactly
    rounded arithmetic only (no trig), cached per module and never stored in state. Use
    `neighborsOf(map, cell)` / `gridOf(map)` from `queries.ts` in rules. +y is the north pole.
+   Planets differ in size (`map.frequency`, see Game rules), never hard-code a frequency or
+   cell count; cells keep the same world size on every planet.
 10. **The planet is a globe; the grid is only an overlay.** There are two views:
     - `SystemView`: the 3D solar system (sun and clickable planets on orbits). Orbit position =
       `orbitPhase + orbitSpeed * turn`, plus a visual-only drift.
@@ -103,6 +105,10 @@ In dev builds, the web store is exposed as `window.__firstfall` (`getState()`, `
       rivers, atmosphere) with the cell grid, territory and highlights draped over it. Orbit camera
       around the globe; it tilts towards the horizon when zoomed in. Clicks raycast the globe and
       map the hit direction to a cell. Only planets with `playable: true` have a `map`.
+      The globe radius is `planetRadius(map)` (20 world units at frequency 16, growing linearly
+      with the frequency, so hexes keep their on-screen size) and the ground mesh has
+      `8 * frequency` subdivisions; both live on the `PlanetSurface` (`surface.radius`,
+      `surface.meshFrequency`). Use them, not constants, for anything in world units.
       The globe is derived only from tile data (`terrain`, `elevation`) and the river polylines in
       `map.rivers`, plus visual detail noise seeded by `map.detailSeed` (`render/planet/surface.ts`), so editing tiles edits the
       planet. Gameplay never reads the rendered surface.
@@ -135,7 +141,7 @@ packages/sim/src/
   draft.ts      cloneState, allocId, pushLog (draft-only helpers)
   testing.ts    hand-built fixtures for tests (makeTestState, addUnit, setTerrain, line, neighbors)
   data/         static, typed definitions: terrain.ts, districts.ts, units.ts, balance.ts,
-                planetgen.ts (all planet generator knobs, incl. grid frequency)
+                planetgen.ts (all planet generator knobs, incl. the planet sizes)
 
 packages/protocol/src/index.ts   GameActionSchema, CreateGameBodySchema, PostActionsBodySchema,
                                  GameSummary/GameDetail/PostActionsResponse, ApiError codes
@@ -191,6 +197,16 @@ Every error body has the `ApiError` shape `{ error, code, failedAt?, seq? }`.
   sand and plains 1/+0, swamp 2/+0, forest and hills 2/+1, mountains 3/+2, snow 3/+1. Districts by
   terrain: habitat on plains/forest/sand/hills, farm on plains/forest, mine on hills/mountains,
   barracks on plains/sand.
+- Planet size: the playable planet's grid frequency is picked (seeded) from
+  `PLANETGEN.sizes.planet`: 16 / 20 / 24 / 28 (2562 to 7842 cells), weights 3 / 3 / 2 / 2, so the
+  old size is the minimum and the smaller sizes are a bit more common. Sizes are keyed by body
+  kind so moons can get their own range later. The generator knobs are tuned for
+  `PLANETGEN.baseFrequency` (16); on a planet of frequency f, s = f / 16 and every noise
+  frequency is multiplied by s (continental-scale ones by sqrt(s)), the warp divided by s,
+  continent counts / radii scaled per kind, so ranges, biome patches, coasts and rivers keep
+  their size in cells and a bigger planet simply has more of them. Bigger planets get
+  `round(BALANCE.nestCount * s)` nests (3 to 5); cell distances (nest spacing, distance from the
+  city) stay the same. `Planet.radius` (system view) is `PLANETGEN.systemRadius * s`.
 - Planet generation (`sim/mapgen.ts`, knobs in `sim/data/planetgen.ts`, seeded): a continuous
   field on the sphere (elevation, ridges, temperature, moisture) is sampled at 13 points inside
   every cell (center plus points part-way to each corner and edge midpoint; 11 for pentagons).
@@ -205,8 +221,8 @@ Every error body has the `ApiError` shape `{ error, code, failedAt?, seq? }`.
   picks forest / plains / swamp / desert, then a majority filter smooths lowland biomes; warm low
   coasts get beaches. Small enclosed water bodies are lakes (`water`). Each tile stores
   `elevation` (sea floor < 0 < land, mountains highest) from its samples, for the globe.
-  Rivers (`sim/rivers.ts`) don't follow cells: on a finer internal geodesic lattice (frequency 48,
-  never stored) a priority flood over the continuous surface height (plus a low-frequency bias so
+  Rivers (`sim/rivers.ts`) don't follow cells: on a finer internal geodesic lattice (3x the grid
+  frequency, never stored) a priority flood over the continuous surface height (plus a low-frequency bias so
   paths curve) gives every land node a downstream neighbor; rain-weighted flow (more rain up high)
   accumulates, the top ~2% of nodes by flow become rivers, extended upstream into their
   headwaters. Small systems and those draining only lowlands (unless a wet plain's big river) are
@@ -268,7 +284,7 @@ Every error body has the `ApiError` shape `{ error, code, failedAt?, seq? }`.
 
 ## How to change a planet's look or generation
 
-- Generator tuning (grid size, water share, mountain/hill shares, ridge shape, biomes, rivers,
+- Generator tuning (planet sizes, water share, mountain/hill shares, ridge shape, biomes, rivers,
   start rules) lives in `sim/data/planetgen.ts`. It changes maps: bump `SIM_VERSION`.
 - Everything the globe shows comes from tiles and `map.rivers`: changing a tile's `terrain` or
   `elevation` (by a future command or tool) changes the rendered planet; the globe is rebuilt when

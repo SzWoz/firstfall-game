@@ -9,6 +9,7 @@
  * `rivers.ts`) then carve their beds and valleys into that height field.
  */
 import { Color } from 'three';
+import { PLANETGEN } from '@firstfall/sim/data/planetgen';
 import { TERRAIN } from '@firstfall/sim/data/terrain';
 import {
   cellAtDirection,
@@ -26,8 +27,18 @@ import { ROCK_SET, SAND_SET, SNOW_SET, TERRAIN_SET, TEXTURE_SETS } from '../terr
 export const SET_COUNT = 8;
 if (TEXTURE_SETS.length > SET_COUNT) throw new Error('too many ground texture sets');
 
-/** Globe radius at sea level, world units. */
-export const PLANET_RADIUS = 20;
+/**
+ * Sea-level globe radius of the smallest planet (grid frequency PLANETGEN.baseFrequency), world
+ * units. Cells keep their world size on every planet, so the radius grows with the frequency.
+ */
+export const BASE_PLANET_RADIUS = 20;
+/** Surface mesh subdivision per grid frequency (vertices ~ 10 * (8 f)^2). */
+export const SURFACE_MESH_SCALE = 8;
+
+/** Globe radius at sea level of a map, world units. */
+export function planetRadius(map: Pick<PlanetMap, 'frequency'>): number {
+  return (BASE_PLANET_RADIUS * map.frequency) / PLANETGEN.baseFrequency;
+}
 /** World height of elevation 1 (highest peaks) and of elevation -1 (deepest sea floor). */
 export const LAND_SCALE = 1.05;
 export const SEA_SCALE = 0.7;
@@ -52,6 +63,10 @@ export interface SurfaceSample {
 export interface PlanetSurface {
   map: PlanetMap;
   grid: SphereGrid;
+  /** Globe radius at sea level (world units), see `planetRadius`. */
+  radius: number;
+  /** Subdivision of the rendered ground and ocean meshes. */
+  meshFrequency: number;
   /** Mean distance between neighboring cell centers (world units at sea level). */
   cellSpacing: number;
   /** Ground sample for a direction (need not be normalized). `hint` speeds up the lookup. */
@@ -82,6 +97,9 @@ export function createSurface(map: PlanetMap): PlanetSurface {
   const grid = getGrid(map.frequency);
   const n = grid.cellCount;
   const seed = map.detailSeed;
+  const radius = planetRadius(map);
+  // Detail noise is defined on the unit sphere: scale it with the globe so it keeps its world size.
+  const k = radius / BASE_PLANET_RADIUS;
 
   // Mean neighbor spacing (chord on the unit sphere).
   let sum = 0;
@@ -143,14 +161,14 @@ export function createSurface(map: PlanetMap): PlanetSurface {
   for (let c = 0; c < n; c++) rings.push(cellsInRange(grid, c, 2));
 
   // Noise frequencies stay below what the surface mesh can resolve (no aliasing / blockiness).
-  const ridged = makeRidgedNoise(subSeed(seed, 1), { frequency: 13, octaves: 3, gain: 0.5 });
-  const bumps = makeFractalNoise(subSeed(seed, 2), { frequency: 22, octaves: 2 });
-  const ground = makeFractalNoise(subSeed(seed, 3), { frequency: 7, octaves: 3 });
-  const fine = makeFractalNoise(subSeed(seed, 4), { frequency: 40, octaves: 1 });
-  const warpA = makeFractalNoise(subSeed(seed, 5), { frequency: 12, octaves: 2 });
-  const warpB = makeFractalNoise(subSeed(seed, 6), { frequency: 12, octaves: 2 });
-  const warpC = makeFractalNoise(subSeed(seed, 7), { frequency: 12, octaves: 2 });
-  const tint: Noise3 = makeFractalNoise(subSeed(seed, 8), { frequency: 18, octaves: 3 });
+  const ridged = makeRidgedNoise(subSeed(seed, 1), { frequency: 13 * k, octaves: 3, gain: 0.5 });
+  const bumps = makeFractalNoise(subSeed(seed, 2), { frequency: 22 * k, octaves: 2 });
+  const ground = makeFractalNoise(subSeed(seed, 3), { frequency: 7 * k, octaves: 3 });
+  const fine = makeFractalNoise(subSeed(seed, 4), { frequency: 40 * k, octaves: 1 });
+  const warpA = makeFractalNoise(subSeed(seed, 5), { frequency: 12 * k, octaves: 2 });
+  const warpB = makeFractalNoise(subSeed(seed, 6), { frequency: 12 * k, octaves: 2 });
+  const warpC = makeFractalNoise(subSeed(seed, 7), { frequency: 12 * k, octaves: 2 });
+  const tint: Noise3 = makeFractalNoise(subSeed(seed, 8), { frequency: 18 * k, octaves: 3 });
 
   let lastCell: CellId = 0;
   const tmp = new Color();
@@ -202,7 +220,7 @@ export function createSurface(map: PlanetMap): PlanetSurface {
   }
 
   let riverHint: CellId = 0;
-  const rivers = createRiverCarver(map, grid, spacing * PLANET_RADIUS, (x, y, z) => {
+  const rivers = createRiverCarver(map, grid, radius, spacing * radius, (x, y, z) => {
     riverHint = cellAtDirection(grid, x, y, z, riverHint);
     return baseHeight(x, y, z, riverHint);
   });
@@ -228,7 +246,7 @@ export function createSurface(map: PlanetMap): PlanetSurface {
     const wet = rivers.wet;
 
     const out: SurfaceSample = {
-      radius: PLANET_RADIUS + h,
+      radius: radius + h,
       height: h,
       water: rivers.water,
       wet,
@@ -313,12 +331,14 @@ export function createSurface(map: PlanetMap): PlanetSurface {
   return {
     map,
     grid,
-    cellSpacing: spacing * PLANET_RADIUS,
+    radius,
+    meshFrequency: SURFACE_MESH_SCALE * map.frequency,
+    cellSpacing: spacing * radius,
     sample,
     rivers: rivers.courses,
     topRadius(x, y, z, hint) {
       const s = sample(x, y, z, hint, false);
-      return PLANET_RADIUS + Math.max(0, s.height, s.water);
+      return radius + Math.max(0, s.height, s.water);
     },
     cellAt(x, y, z, hint) {
       return cellAtDirection(grid, x, y, z, hint ?? lastCell);

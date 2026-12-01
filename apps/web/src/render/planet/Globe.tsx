@@ -17,7 +17,7 @@ import {
   setRiverViewport,
   setWaterTime,
 } from './waterMaterial';
-import { PLANET_RADIUS, type PlanetSurface } from './surface';
+import { BASE_PLANET_RADIUS, type PlanetSurface } from './surface';
 
 interface Props {
   surface: PlanetSurface;
@@ -60,7 +60,8 @@ export function Globe({ surface, onCellClick, onCellHover }: Props) {
   const riverWater = useMemo(() => createRiverWaterMaterial(), []);
   useEffect(() => () => riverWater.dispose(), [riverWater]);
   const groundTextures = useGroundTextures();
-  const terrain = useMemo(() => createTerrainMaterial(groundTextures), [groundTextures]);
+  const R = surface.radius;
+  const terrain = useMemo(() => createTerrainMaterial(groundTextures, R), [groundTextures, R]);
   useEffect(() => () => terrain.dispose(), [terrain]);
   const atmosphere = useMemo(
     () =>
@@ -92,8 +93,10 @@ export function Globe({ surface, onCellClick, onCellHover }: Props) {
     setRiverViewport(riverWater, gl.domElement.height);
     const m = lineMat.current;
     if (!m) return;
-    const height = camera.position.length() - PLANET_RADIUS;
-    m.opacity = 0.1 + 0.22 * (1 - Math.min(1, Math.max(0, (height - 4) / (PLANET_RADIUS * 1.5))));
+    // By height above the ground in world units: cells look the same size on every planet.
+    const height = camera.position.length() - R;
+    m.opacity =
+      0.1 + 0.22 * (1 - Math.min(1, Math.max(0, (height - 4) / (BASE_PLANET_RADIUS * 1.5))));
   });
 
   const cellFromEvent = (e: ThreeEvent<PointerEvent | MouseEvent>) =>
@@ -132,7 +135,7 @@ export function Globe({ surface, onCellClick, onCellHover }: Props) {
         />
       </lineSegments>
       <mesh material={atmosphere} raycast={() => null}>
-        <sphereGeometry args={[PLANET_RADIUS * 1.07, 96, 64]} />
+        <sphereGeometry args={[R * 1.07, 96, 64]} />
       </mesh>
     </group>
   );
