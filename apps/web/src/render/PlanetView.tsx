@@ -1,7 +1,7 @@
-import { OrbitControls, Stars } from '@react-three/drei';
-import { useFrame } from '@react-three/fiber';
-import { Suspense, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
-import { PerspectiveCamera, Vector3, type DirectionalLight } from 'three';
+import { Stars } from '@react-three/drei';
+import { useFrame, useThree } from '@react-three/fiber';
+import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { Vector3, type DirectionalLight, type PerspectiveCamera } from 'three';
 import { DISTRICTS } from '@firstfall/sim/data/districts';
 import { buildDistrictError } from '@firstfall/sim/commands';
 import { cellCenter, getGrid, type CellId } from '@firstfall/sim/grid';
@@ -9,6 +9,7 @@ import { reachableTiles } from '@firstfall/sim/movement';
 import { getTerritory, neighborsOf, unitAt, unitsOnPlanet } from '@firstfall/sim/queries';
 import type { PlanetMap } from '@firstfall/sim/types';
 import { useGameStore } from '../store/gameStore';
+import { GlobeCameraController } from './planet/cameraController';
 import { CellOverlay } from './planet/CellOverlay';
 import { cellAnchor } from './planet/geometry';
 import { Globe } from './planet/Globe';
@@ -39,33 +40,22 @@ function surfaceSignature(map: PlanetMap): string {
     .join('|')}`;
 }
 
-/** Closest zoom: this high above sea level (world units, same on every planet). */
-const MIN_HEIGHT = 3;
-/** Initial height above sea level (world units). */
-const START_HEIGHT = BASE_PLANET_RADIUS * 1.1;
-/** Farthest zoom, in planet radii from the center. */
-const MAX_DISTANCE = 4;
-/** The view starts tilting towards the horizon below this height above MIN_HEIGHT. */
-const TILT_RANGE = BASE_PLANET_RADIUS * 0.9;
 /**
  * Sun position in camera space per unit of planet radius: from the upper left at a low angle, so
  * relief casts shading.
  */
 const SUN_OFFSET = new Vector3(-70, 45, 15).divideScalar(BASE_PLANET_RADIUS);
-/** How far the view tilts towards the horizon at the closest zoom (radians). */
-const MAX_TILT = 1.05;
 
 /**
- * Camera rig: orbit the globe, zoom in to play; rotation slows down near the surface.
- *
- * OrbitControls steer a hidden "orbit" camera that always looks at the planet center. Each frame
- * the rendered camera copies that pose and, close to the ground, tilts towards the horizon. The
- * tilt never touches the orbit camera, so the controls (which also update inside pointer and
- * wheel handlers) can't pick it up and accumulate it.
+ * Camera rig: a custom controller (see `GlobeCameraController`). Left drag pans the globe under
+ * the cursor, right drag turns and tilts around the focus, the wheel zooms. Starts centered on
+ * the focus cell (the city), north up.
  */
 function CameraRig({ focus }: { focus: CellId | undefined }) {
-  const controls = useRef<ComponentRef<typeof OrbitControls>>(null);
-  const orbitCamera = useMemo(() => new PerspectiveCamera(), []);
+  const camera = useThree((s) => s.camera) as PerspectiveCamera;
+  const dom = useThree((s) => s.gl.domElement);
+  const controller = useMemo(() => new GlobeCameraController(camera, dom), [camera, dom]);
+  useEffect(() => controller.attach(), [controller]);
   const sun = useRef<DirectionalLight>(null);
   const map = useGameStore(
     (s) => s.game?.system.planets.find((p) => p.id === s.activePlanetId)?.map,
@@ -76,35 +66,11 @@ function CameraRig({ focus }: { focus: CellId | undefined }) {
   useEffect(() => {
     if (frequency === undefined) return;
     const [x, y, z] = focus !== undefined ? cellCenter(getGrid(frequency), focus) : [0, 0, 1];
-    // Look at the focus from above and slightly south (the same ground distance on every
-    // planet), so north stays up.
-    const dir = new Vector3(x, y - (0.25 * BASE_PLANET_RADIUS) / R, z).normalize();
-    // Start at the same height above the ground on every planet, so cells look the same size.
-    orbitCamera.position.copy(dir.multiplyScalar(R + START_HEIGHT));
-    orbitCamera.lookAt(0, 0, 0);
-    controls.current?.update();
-  }, [orbitCamera, focus, frequency, R]);
+    controller.reset(new Vector3(x, y, z), R);
+  }, [controller, focus, frequency, R]);
 
-  // Runs after drei updates the controls (priority -1).
-  useFrame(({ camera }) => {
-    const c = controls.current;
-    if (c) {
-      const height = orbitCamera.position.length() - R;
-      // Ground speed per dragged pixel ~ rotateSpeed * R: proportional to the height everywhere.
-      c.rotateSpeed = Math.min(1, Math.max(0.05, height / (R * 1.6)));
-      camera.position.copy(orbitCamera.position);
-      camera.quaternion.copy(orbitCamera.quaternion);
-      // Close to the ground, swing the camera around the ground point it looks at, towards the
-      // horizon, so relief is visible and the focus stays in the middle of the screen.
-      const close = 1 - Math.min(1, (height - MIN_HEIGHT) / TILT_RANGE);
-      const tilt = MAX_TILT * close ** 1.5;
-      if (tilt > 1e-3) {
-        const pivot = camera.position.clone().setLength(R);
-        const right = new Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
-        camera.position.sub(pivot).applyAxisAngle(right, tilt).add(pivot);
-        camera.lookAt(pivot);
-      }
-    }
+  useFrame(({ camera }, dt) => {
+    controller.update(dt);
     // The sun follows the camera from above-left so the visible side is always lit.
     const s = sun.current;
     if (s)
@@ -115,22 +81,7 @@ function CameraRig({ focus }: { focus: CellId | undefined }) {
         .add(camera.position);
   });
 
-  return (
-    <>
-      <OrbitControls
-        ref={controls}
-        camera={orbitCamera}
-        makeDefault
-        enablePan={false}
-        enableDamping
-        dampingFactor={0.08}
-        minDistance={R + MIN_HEIGHT}
-        maxDistance={R * MAX_DISTANCE}
-        zoomSpeed={0.8}
-      />
-      <directionalLight ref={sun} intensity={3} color="#fff4e0" />
-    </>
-  );
+  return <directionalLight ref={sun} intensity={3} color="#fff4e0" />;
 }
 
 export function PlanetView() {
