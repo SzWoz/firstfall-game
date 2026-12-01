@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { replayFromSeed } from './actions';
 import { BALANCE } from './data/balance';
+import { FEATURES, FEATURE_IDS } from './data/features';
 import { TERRAIN } from './data/terrain';
 import { PLANETGEN } from './data/planetgen';
 import {
@@ -11,6 +13,7 @@ import {
   getGrid,
 } from './grid';
 import {
+  featureBoostsDistrictOn,
   generatePlanetMap,
   nestCountFor,
   pickFrequency,
@@ -21,7 +24,7 @@ import {
 import { createNewGame } from './newGame';
 import { seedFrom } from './rng';
 import type { CellId } from './grid';
-import type { PlanetMap, River, TerrainId, Tile } from './types';
+import type { FeatureId, PlanetMap, River, TerrainId, Tile } from './types';
 
 const SIZES = PLANETGEN.sizes.planet.frequencies;
 const gridOf = (map: PlanetMap) => getGrid(map.frequency);
@@ -428,6 +431,94 @@ describe('createNewGame', () => {
           expect(hexNeighbors(map, n.cell).some((h) => reach.has(h))).toBe(true);
         }
       }
+    });
+
+    describe('resource features', () => {
+      const withFeature = (map: PlanetMap, id?: FeatureId) =>
+        map.tiles.filter((t) => (id ? t.feature === id : t.feature !== undefined));
+
+      it('lists every feature in the placement order exactly once', () => {
+        expect([...PLANETGEN.features.order].sort()).toEqual([...FEATURE_IDS].sort());
+      });
+
+      it('appear on every planet, and every feature appears on every planet', () => {
+        for (const { map } of games) {
+          for (const id of FEATURE_IDS) expect(withFeature(map, id).length).toBeGreaterThan(0);
+        }
+      });
+
+      it('only sit on their allowed land terrain, never on nests, water or the start', () => {
+        for (const { map, start } of games) {
+          expect(map.tiles[start]?.feature).toBeUndefined();
+          for (const t of withFeature(map)) {
+            const def = FEATURES[t.feature as FeatureId];
+            expect(def.terrain).toContain(t.terrain);
+            expect(t.terrain).not.toBe('alienNest');
+            expect(t.nest).toBeUndefined();
+            expect(['water', 'deepWater']).not.toContain(t.terrain);
+          }
+        }
+      });
+
+      it('cover roughly their density share of eligible cells', () => {
+        for (const { map, start } of games) {
+          for (const id of FEATURE_IDS) {
+            const def = FEATURES[id];
+            const eligible = map.tiles.filter(
+              (t) => t.cell !== start && def.terrain.includes(t.terrain),
+            ).length;
+            const share = withFeature(map, id).length / eligible;
+            // Earlier features may take contested cells; the start guarantee may add one.
+            expect(share).toBeGreaterThan(def.density * 0.6);
+            expect(share).toBeLessThan(def.density * 1.3);
+          }
+        }
+      });
+
+      it('form clusters: most features touch another feature of the same kind', () => {
+        for (const { map } of games) {
+          const all = withFeature(map);
+          const linked = all.filter((t) =>
+            hexNeighbors(map, t.cell).some((n) => map.tiles[n]?.feature === t.feature),
+          );
+          // Scattered independently at these densities, only ~20% would.
+          expect(linked.length / all.length).toBeGreaterThan(0.4);
+        }
+      });
+
+      it('lean towards their typical terrain (ore in the ranges, crystals in deserts)', () => {
+        for (const { map } of games) {
+          const ore = withFeature(map, 'oreDeposit');
+          const upland = ore.filter((t) => t.terrain === 'hills' || t.terrain === 'mountains');
+          expect(upland.length / ore.length).toBeGreaterThan(0.6);
+          const crystals = withFeature(map, 'crystalField');
+          const desert = crystals.filter((t) => t.terrain === 'sand');
+          expect(desert.length / crystals.length).toBeGreaterThan(0.5);
+        }
+      });
+
+      it('put a feature that boosts a buildable district near the start', () => {
+        for (const { map, start } of games) {
+          const near = cellsInRange(gridOf(map), start, PLANETGEN.features.startRadius)
+            .map((c) => map.tiles[c] as Tile)
+            .filter((t) => t.feature && featureBoostsDistrictOn(t.feature, t.terrain));
+          expect(near.length).toBeGreaterThan(0);
+        }
+      });
+
+      it('survive into a new game and replay from the seed', () => {
+        const s = createNewGame('features');
+        const map = s.system.planets.find((p) => p.playable)?.map as PlanetMap;
+        expect(withFeature(map).length).toBeGreaterThan(0);
+        const ends = Array.from({ length: 3 }, () => ({ type: 'endTurn' as const }));
+        const a = replayFromSeed('features', ends);
+        expect(a.ok).toBe(true);
+        expect(JSON.stringify(replayFromSeed('features', ends).state)).toBe(
+          JSON.stringify(a.state),
+        );
+        const replayed = a.state.system.planets.find((p) => p.playable)?.map as PlanetMap;
+        expect(replayed.tiles.map((t) => t.feature)).toEqual(map.tiles.map((t) => t.feature));
+      });
     });
 
     it('is deterministic per seed and size', () => {

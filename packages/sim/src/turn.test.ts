@@ -15,8 +15,11 @@ import {
   makeTestState,
   neighbors,
   setTerrain,
+  tileAt,
 } from './testing';
+import { districtYield } from './tileStats';
 import { endTurn } from './turn';
+import type { PlanetMap } from './types';
 
 const nb = (s: Parameters<typeof neighbors>[0], at: CellId, i: number) =>
   neighbors(s, at)[i] as CellId;
@@ -63,17 +66,40 @@ describe('endTurn', () => {
       district: 'habitat',
     }).state;
     addUnit(s, 'marine', nb(s, cityPos(s), 4));
+    const map = s.system.planets[0]?.map as PlanetMap;
+    // Each district earns its base income plus the bonus from its tile's stats.
+    const farm = districtYield(map, nb(s, cityPos(s), 0), 'farm');
+    const mine = districtYield(map, nb(s, cityPos(s), 3), 'mine');
+    const habitat = districtYield(map, nb(s, cityPos(s), 1), 'habitat');
+    // The fixture's tiles have stats, so the bonus is really part of the income.
+    expect(farm.food).toBeGreaterThan(DISTRICTS.farm.income.food ?? 0);
     const income = computeIncome(s);
     expect(income).toEqual({
-      food:
-        BALANCE.cityCenterIncome.food + (DISTRICTS.farm.income.food ?? 0) - UNITS.marine.upkeepFood,
-      materials: BALANCE.cityCenterIncome.materials + (DISTRICTS.mine.income.materials ?? 0),
-      energy: BALANCE.cityCenterIncome.energy + (DISTRICTS.habitat.income.energy ?? 0),
+      food: BALANCE.cityCenterIncome.food + (farm.food ?? 0) - UNITS.marine.upkeepFood,
+      materials: BALANCE.cityCenterIncome.materials + (mine.materials ?? 0),
+      energy: BALANCE.cityCenterIncome.energy + (habitat.energy ?? 0),
     });
     const next = endTurn(s);
     expect(next.resources.food).toBe(s.resources.food + income.food);
     expect(next.resources.materials).toBe(s.resources.materials + income.materials);
     expect(next.resources.energy).toBe(s.resources.energy + income.energy);
+  });
+
+  it('a farm on a river tile earns more food than one without', () => {
+    const build = (river: boolean) => {
+      let s = makeTestState();
+      const at = nb(s, cityPos(s), 0);
+      if (river) tileAt(s, at).hasRiver = true;
+      s = applyCommand(s, {
+        type: 'buildDistrict',
+        planetId: TEST_PLANET,
+        at,
+        district: 'farm',
+      }).state;
+      return computeIncome(s).food;
+    };
+    // River floodplain: +2 fertility, one more food per `per` (2) points.
+    expect(build(true)).toBeGreaterThan(build(false));
   });
 
   it('clamps food at zero during a shortage', () => {
