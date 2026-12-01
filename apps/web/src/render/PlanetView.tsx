@@ -15,6 +15,8 @@ import { cellAnchor } from './planet/geometry';
 import { Globe } from './planet/Globe';
 import { modelScale, structureHeight } from './planet/placement';
 import { BASE_PLANET_RADIUS, createSurface, planetRadius } from './planet/surface';
+import { Features } from './Features';
+import { Forests } from './Forests';
 import { Structures } from './Structures';
 import { UnitMesh } from './UnitMesh';
 
@@ -104,7 +106,11 @@ export function PlanetView() {
     () => (game && planetId ? [...getTerritory(game, planetId)] : []),
     [game, planetId],
   );
-  const focusCity = game?.cities.find((c) => c.planetId === planetId);
+  const planetCities = useMemo(
+    () => game?.cities.filter((c) => c.planetId === planetId) ?? [],
+    [game?.cities, planetId],
+  );
+  const focusCity = planetCities[0];
 
   const selectedUnit = selection?.kind === 'unit' ? game?.units[selection.unitId] : undefined;
 
@@ -149,12 +155,11 @@ export function PlanetView() {
 
       <Suspense fallback={null}>
         <Globe surface={surface} onCellClick={clickTile} onCellHover={setHover} />
+        {/* Inside the Suspense, so trees and markers appear together with the ground. */}
+        <Forests surface={surface} map={map} cities={planetCities} />
+        <Features surface={surface} map={map} cities={planetCities} />
       </Suspense>
-      <Structures
-        surface={surface}
-        map={map}
-        cities={game.cities.filter((c) => c.planetId === planetId)}
-      />
+      <Structures surface={surface} map={map} cities={planetCities} />
 
       <CellOverlay surface={surface} cells={territory} color="#f8fafc" opacity={0.13} />
       <CellOverlay surface={surface} cells={moveTargets} color="#3b82f6" opacity={0.45} order={1} />
