@@ -11,7 +11,12 @@ import {
 } from './geometry';
 import { useGroundTextures } from '../terrain/textureArrays';
 import { createTerrainMaterial } from './terrainMaterial';
-import { createOceanMaterial, createRiverWaterMaterial, setWaterTime } from './waterMaterial';
+import {
+  createOceanMaterial,
+  createRiverWaterMaterial,
+  setRiverViewport,
+  setWaterTime,
+} from './waterMaterial';
 import { PLANET_RADIUS, type PlanetSurface } from './surface';
 
 interface Props {
@@ -81,9 +86,10 @@ export function Globe({ surface, onCellClick, onCellHover }: Props) {
 
   // The grid is a faint hint from orbit and clearer when zoomed in to play.
   const lineMat = useRef<LineBasicMaterial>(null);
-  useFrame(({ camera, clock }) => {
+  useFrame(({ camera, clock, gl }) => {
     setWaterTime(water, clock.elapsedTime);
     setWaterTime(riverWater, clock.elapsedTime);
+    setRiverViewport(riverWater, gl.domElement.height);
     const m = lineMat.current;
     if (!m) return;
     const height = camera.position.length() - PLANET_RADIUS;
@@ -112,7 +118,7 @@ export function Globe({ surface, onCellClick, onCellHover }: Props) {
       {/* Animated water at sea level; the sea floor shows through the shallows. */}
       <mesh geometry={ocean} material={water} {...handlers} />
       {/*
-        Rivers sit in their carved channels. Drawn before the (transparent) ocean, so where a
+        Rivers lie in their shallow valleys. Drawn before the (transparent) ocean, so where a
         river runs out to sea the ocean blends over it; grid lines and overlays draw on top.
       */}
       <mesh geometry={rivers} material={riverWater} renderOrder={-1} raycast={() => null} />

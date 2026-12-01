@@ -373,24 +373,36 @@ export function createOceanMaterial(): WaterMaterial {
 // River knobs.
 const RIVER = {
   /** Flow speed along the river, world units per second. */
-  flowSpeed: 0.12,
-  /** Pattern density along the river, features per world unit. */
-  scale: 3.2,
-  /** Pattern density across the river, features per river width (streaks run with the flow). */
-  across: 7.0,
-  /** Bump strength of the flowing ripples. */
-  ripple: 0.012,
-  /** Opacity in the middle of the river. */
-  alpha: 0.88,
-  /** Strength of the foam line along the banks (0..1). */
-  bankFoam: 0.3,
-  shallowColor: '#3c8c8a',
-  deepColor: '#0d3550',
-  foamColor: '#e6efee',
+  flowSpeed: 0.1,
+  /** Ripple pattern density, features per world unit (isotropic in world space). */
+  scale: 7.0,
+  /** Bump strength of the flowing ripples (subtle). */
+  ripple: 0.0035,
+  /** Opacity of the water body. */
+  alpha: 0.9,
+  /** Water edge at this |2 uv.x - 1| (the ribbon overhangs the water a little). */
+  edge: 0.72,
+  /** Minimum edge softness (|2 uv.x - 1| units); at least ~1 pixel wide anyway. */
+  edgeSoft: 0.035,
+  /** Edge raggedness (noise amplitude in |2 uv.x - 1| units). */
+  edgeNoise: 0.14,
+  /** Below this many pixels of half-width a ribbon is widened and faded instead (no aliasing). */
+  minHalfPx: 0.8,
+  /** Depth bias towards the camera: base + perDistance * distance (world units). */
+  biasBase: 0.02,
+  biasPerDistance: 0.0015,
+  /** Mid-stream water (dark, slightly green-blue) and the silty, lighter water near banks. */
+  deepColor: '#142d2b',
+  bankColor: '#3b4a3a',
+  /** Sky reflection strength (rivers reflect less sky than the open sea: banks, trees). */
+  sky: 0.75,
 };
 
 /**
- * Flowing water for river ribbons.
+ * River water for ribbon meshes: a dark, slightly green-blue reflective surface (Fresnel sky
+ * reflection and the scene sun's glint), lighter and silty towards the banks, with very subtle
+ * ripples drifting downstream. The banks are soft, slightly ragged alpha edges, so the ribbon
+ * itself defines the river's outline.
  *
  * Geometry contract (a ribbon mesh, any triangulation):
  * - `position`: vertices on or just above the ground (world/object units).
@@ -399,39 +411,42 @@ const RIVER = {
  * - `uv`: `uv.x` runs 0..1 across the river (0 = one bank, 1 = the other; 0.5 = mid-stream);
  *   `uv.y` is the distance along the river in world units, increasing downstream (continuous
  *   along a river; it may restart at 0 for each river).
+ * - `riverCenter`: the centerline point of the vertex's cross-section (object units), and
+ *   `riverHalf`: the ribbon's half-width there (world units). A ribbon thinner than
+ *   `minHalfPx` pixels is widened around its centerline to that size and faded by the same
+ *   factor, so far-away and small rivers stay faint, continuous lines instead of aliasing.
  * - optional `riverFade`: 0 = fully visible (the default when the attribute is missing) to
  *   1 = invisible, e.g. where a tributary merges into its parent or a river runs out to sea.
  *
- * The flow pattern scrolls downstream along `uv.y`, faster mid-stream than at the banks (two
- * cross-faded phases, so the shear never accumulates). Near the banks (uv.x near 0 or 1) the
- * water fades out and breaks into soft foam. Render it after the ground (it is transparent and
- * writes no depth); a small constant polygon offset avoids z-fighting with the ground.
+ * Render it after the ground (it is transparent and writes no depth). It is pulled slightly
+ * towards the camera, so the coarse ground mesh never cuts through the water. Call
+ * `setRiverViewport` with the drawing-buffer height whenever it changes.
  */
 export function createRiverWaterMaterial(): WaterMaterial {
   const mat = new MeshStandardMaterial({
     color: RIVER.deepColor,
-    roughness: 0.08,
+    roughness: 0.12,
     metalness: 0,
     transparent: true,
     premultipliedAlpha: true,
     depthWrite: false,
-    // A constant offset only: a slope-scaled one would push the water through the banks at
-    // grazing view angles, where they should clip it.
-    polygonOffset: true,
-    polygonOffsetFactor: 0,
-    polygonOffsetUnits: -4,
   }) as WaterMaterial;
   const uniforms: WaterUniforms = {
     uTime: { value: 0 },
+    uViewportHeight: { value: 1000 },
     uFlowSpeed: { value: RIVER.flowSpeed },
     uFlowScale: { value: RIVER.scale },
-    uFlowAcross: { value: RIVER.across },
     uRipple: { value: RIVER.ripple },
     uRiverAlpha: { value: RIVER.alpha },
-    uBankFoam: { value: RIVER.bankFoam },
-    uShallowColor: color(RIVER.shallowColor),
+    uEdge: { value: RIVER.edge },
+    uEdgeSoft: { value: RIVER.edgeSoft },
+    uEdgeNoise: { value: RIVER.edgeNoise },
+    uMinHalfPx: { value: RIVER.minHalfPx },
+    uBiasBase: { value: RIVER.biasBase },
+    uBiasPerDistance: { value: RIVER.biasPerDistance },
+    uSky: { value: RIVER.sky },
     uDeepColor: color(RIVER.deepColor),
-    uFoamColor: color(RIVER.foamColor),
+    uBankColor: color(RIVER.bankColor),
     uScatterColor: color(OCEAN.scatterColor),
     uSkyZenith: color(OCEAN.skyZenith),
     uSkyHorizon: color(OCEAN.skyHorizon),
@@ -444,16 +459,46 @@ export function createRiverWaterMaterial(): WaterMaterial {
         '#include <common>',
         /* glsl */ `#include <common>
         attribute float riverFade;
+        attribute vec3 riverCenter;
+        attribute float riverHalf;
+        uniform float uViewportHeight;
+        uniform float uMinHalfPx;
+        uniform float uBiasBase;
+        uniform float uBiasPerDistance;
         varying vec2 vRiverUv;
         varying vec3 vRiverUp;
-        varying float vRiverFade;`,
+        varying float vRiverFade;
+        varying float vRiverCover;
+        varying float vRiverHalf;
+        varying vec3 vRiverObj;`,
       )
       .replace(
         '#include <begin_vertex>',
         /* glsl */ `#include <begin_vertex>
+        {
+          // Keep at least uMinHalfPx pixels of half-width; fade by the widening factor.
+          vec4 mvC = modelViewMatrix * vec4(riverCenter, 1.0);
+          float pxPerUnit = 0.5 * uViewportHeight * projectionMatrix[1][1] / max(-mvC.z, 1e-3);
+          float px = riverHalf * pxPerUnit;
+          float widen = px > 1e-6 ? max(1.0, uMinHalfPx / px) : 1.0;
+          transformed = riverCenter + (transformed - riverCenter) * widen;
+          vRiverCover = 1.0 / widen;
+          vRiverHalf = riverHalf;
+        }
+        vRiverObj = position;
         vRiverFade = riverFade;
         vRiverUv = uv;
         vRiverUp = normalize(normalMatrix * normal);`,
+      )
+      .replace(
+        '#include <project_vertex>',
+        /* glsl */ `#include <project_vertex>
+        {
+          float dist = length(mvPosition.xyz);
+          float bias = uBiasBase + uBiasPerDistance * dist;
+          mvPosition.xyz *= max(0.0, 1.0 - bias / max(dist, 1e-3));
+          gl_Position = projectionMatrix * mvPosition;
+        }`,
       );
     shader.fragmentShader = shader.fragmentShader
       .replace(
@@ -462,26 +507,30 @@ export function createRiverWaterMaterial(): WaterMaterial {
         ${WATER_COMMON_GLSL}
         uniform float uFlowSpeed;
         uniform float uFlowScale;
-        uniform float uFlowAcross;
         uniform float uRipple;
         uniform float uRiverAlpha;
-        uniform float uBankFoam;
-        uniform vec3 uShallowColor;
+        uniform float uEdge;
+        uniform float uEdgeSoft;
+        uniform float uEdgeNoise;
+        uniform float uSky;
         uniform vec3 uDeepColor;
-        uniform vec3 uFoamColor;
+        uniform vec3 uBankColor;
         varying vec2 vRiverUv;
         varying vec3 vRiverUp;
         varying float vRiverFade;
-        // Flow pattern at (across 0..1, along world units) moving downstream at speed v.
-        float wwFlow(float across, float along, float v) {
-          const float period = 2.5;
+        varying float vRiverCover;
+        varying float vRiverHalf;
+        varying vec3 vRiverObj;
+        // Ripples at (across world units, along world units) drifting downstream at speed v;
+        // two cross-faded phases, so the pattern never smears.
+        float wwRipples(vec2 p, float v) {
+          const float period = 3.0;
           float f = 0.0;
           for (int i = 0; i < 2; i++) {
             float ph = fract(uTime / period + 0.5 * float(i));
             float wgt = 1.0 - abs(2.0 * ph - 1.0);
-            float s = (along - v * ph * period) * uFlowScale;
-            vec3 q = vec3(across * uFlowAcross, s, float(i) * 17.3);
-            f += wgt * (wwFbm(q) + 0.5 * wwFbm(q * vec3(1.5, 3.1, 1.0) + 4.1));
+            vec3 q = vec3(p.x, p.y - v * ph * period, float(i) * 17.3) * uFlowScale;
+            f += wgt * wwFbm(q);
           }
           return f;
         }`,
@@ -494,42 +543,50 @@ export function createRiverWaterMaterial(): WaterMaterial {
         '#include <normal_fragment_maps>',
         /* glsl */ `#include <normal_fragment_maps>
         float wAcross = clamp(vRiverUv.x, 0.0, 1.0);
-        float wEdge = 1.0 - abs(2.0 * wAcross - 1.0);
+        float wSide = abs(2.0 * wAcross - 1.0);
         vec3 wUpView = normalize(vRiverUp);
+        // Ragged banks: world-space noise shifts the water's edge in and out.
+        float wEdgeN = wwFbm(vRiverObj * 6.0) - 0.5 + 0.6 * (wwNoise(vRiverObj * 23.0) - 0.5);
+        float wS = wSide + uEdgeNoise * wEdgeN;
+        float wAa = max(uEdgeSoft, 1.2 * fwidth(wSide));
+        float wBody = 1.0 - smoothstep(uEdge - wAa, uEdge + wAa, wS);
+        // Ripples only where they are larger than a pixel (none from orbit).
+        vec2 wP = vec2((wAcross - 0.5) * 2.0 * vRiverHalf, vRiverUv.y);
         float wFoot = fwidth(vRiverUv.y);
-        float wSpeed = uFlowSpeed * (0.35 + 0.65 * sqrt(wEdge));
-        float wF = wwFlow(wAcross, vRiverUv.y, wSpeed);
-        float wDetail = 1.0 - smoothstep(0.3, 1.2, wFoot * uFlowScale);
+        float wDetail = 1.0 - smoothstep(0.15, 0.6, wFoot * uFlowScale);
+        float wSpeed = uFlowSpeed * (0.4 + 0.6 * (1.0 - wSide * wSide));
+        float wF = wDetail > 0.0 ? wwRipples(wP, wSpeed) : 0.5;
         normal = wwPerturb(-vViewPosition, normal,
           vec2(dFdx(wF), dFdy(wF)) * uRipple * uFlowScale * wDetail);
-
-        float wThick = smoothstep(0.0, 0.8, wEdge);
-        vec3 wBody = mix(uShallowColor, uDeepColor, wThick);
-        float wAlpha = uRiverAlpha * smoothstep(0.0, 0.3, wEdge);
-        // Soft foam along the banks and a few streaks riding the current.
-        float wFoam = uBankFoam * (1.0 - smoothstep(0.04, 0.25, wEdge + 0.2 * (wF - 1.0)))
-          * smoothstep(0.0, 0.06, wEdge);
-        wFoam = max(wFoam, 0.12 * smoothstep(1.3, 1.5, wF) * wDetail);
-        diffuseColor.rgb = mix(wBody, uFoamColor, wFoam);
-        wAlpha = max(wAlpha, 0.8 * wFoam * smoothstep(0.0, 0.08, wEdge));
-        float wCrest = clamp(wF - 0.8, 0.0, 1.0);
-        roughnessFactor = mix(mix(0.06, 0.25, 1.0 - wDetail), 0.8, wFoam);`,
+        // Dark mid-stream water, lighter silty water near the banks.
+        float wSilt = smoothstep(0.2, uEdge, wS);
+        diffuseColor.rgb = mix(uDeepColor, uBankColor, wSilt * 0.8);
+        float wAlpha = uRiverAlpha * wBody * mix(1.0, 0.88, wSilt);
+        float wThick = 1.0 - wSilt;
+        float wCrest = 0.0;
+        roughnessFactor = mix(0.1, 0.22, 1.0 - wDetail);`,
       )
       .replace(
         '#include <opaque_fragment>',
         /* glsl */ `{
           vec3 wV = normalize(vViewPosition);
           float wFres;
-          vec3 wExtra = wwSkyAndScatter(normal, wV, wUpView, wCrest, wThick, wFres);
-          wFres *= 1.0 - wFoam;
-          float wVis = smoothstep(0.0, 0.3, wEdge);
-          float wA = mix(wAlpha, wVis, wFres);
+          vec3 wExtra = wwSkyAndScatter(normal, wV, wUpView, wCrest, wThick * 0.3, wFres) * uSky;
+          wFres *= uSky;
+          float wA = mix(wAlpha, wBody, wFres);
           vec3 wCol = totalDiffuse * wAlpha * (1.0 - wFres)
-            + (totalSpecular + wExtra) * (1.0 - wFoam) * wVis + totalEmissiveRadiance;
-          gl_FragColor = vec4(wCol, wA) * (1.0 - clamp(vRiverFade, 0.0, 1.0));
+            + (totalSpecular + wExtra) * wBody + totalEmissiveRadiance;
+          float wKeep = (1.0 - clamp(vRiverFade, 0.0, 1.0)) * vRiverCover;
+          gl_FragColor = vec4(wCol, wA) * wKeep;
         }`,
       )
       .replace('#include <premultiplied_alpha_fragment>', '');
   };
   return mat;
+}
+
+/** Tells a river material the drawing-buffer height in pixels (for its minimum line width). */
+export function setRiverViewport(material: WaterMaterial, heightPx: number): void {
+  const u = material.userData.uniforms.uViewportHeight;
+  if (u) u.value = heightPx;
 }

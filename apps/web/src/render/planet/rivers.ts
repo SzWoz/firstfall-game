@@ -3,16 +3,18 @@
  * Visual only.
  *
  * Each sim river polyline is resampled as a Catmull-Rom spline on the sphere into a dense
- * "course": points every ~`step` world units with a water surface height, a wet half-width, a
- * bed depth and a bank slope. A smooth noise field (seeded by `map.detailSeed`) adds small
- * meanders and width variation on top of the sim's path. The water level follows the sim's `river.elevation`, but never sits
- * above the local ground (minus `BANK_MIN`), never cuts deeper than `MAX_CUT` on its own, and
- * never rises downstream; a tributary ends exactly at its parent's water level.
+ * "course": points every ~`step` world units with a water surface height and a wet half-width.
+ * Small meanders scaled to the river's width (seeded by `map.detailSeed`) and some width
+ * variation are added on top of the sim's path; a tributary bends back onto its parent's
+ * junction point, so confluences stay joined. The water level follows the sim's
+ * `river.elevation`, but sits a little below the local ground, never more than `maxCut` below
+ * it, and never rises downstream; a tributary ends exactly at its parent's water level.
  *
- * The carver lowers the ground into a bed and valley along every course: a flat-bottomed bed up
- * to the water's edge, then banks rising with the course's slope (gentler, so the valley is wider,
- * on big rivers), blended into the terrain with a smooth minimum. River segments are bucketed by
- * grid cell, so a ground sample only visits the segments near its cell.
+ * The carver only shapes a broad, shallow, smooth valley (a compact Gaussian-like kernel)
+ * along each course; the water ribbon itself defines the river's outline. Near the coast the
+ * carve fades out and carved land never drops to sea level, so the ocean never floods up a
+ * river. River segments are bucketed by grid cell, so a ground sample only visits the segments
+ * near its cell.
  */
 import { cellAtDirection, cellsInRange, type CellId, type SphereGrid } from '@firstfall/sim/grid';
 import { makeFractalNoise, subSeed } from '@firstfall/sim/noise';
@@ -22,42 +24,45 @@ import { LAND_SCALE, PLANET_RADIUS } from './surface';
 /** Tuning knobs (world units: planet radius 20, a cell is ~1.4 across). */
 export const RIVER_LOOK = {
   /** Dense course spacing along the river. */
-  step: 0.07,
+  step: 0.06,
   /**
-   * Small visual meanders: the course is displaced by a smooth 3D noise field (the same field
-   * for every river, so confluences stay joined). Amplitude in world units, noise frequency on
-   * the unit sphere.
+   * Wet half-width = cellSpacing * (halfBase + halfScale * river.width ^ halfPower): headwaters
+   * are hairlines, only the big rivers get wide.
    */
-  wiggle: 0.16,
-  wiggleFrequency: 15,
+  halfBase: 0.008,
+  halfScale: 0.15,
+  halfPower: 1.5,
   /** Relative width variation along the river (noise). */
-  widthJitter: 0.3,
-  /** Wet half-width = cellSpacing * (halfBase + halfScale * river.width). */
-  halfBase: 0.022,
-  halfScale: 0.17,
+  widthJitter: 0.25,
   /**
-   * Minimum half-width of the carved bed: about one surface-mesh edge, so the mesh can always
-   * dip below the water under the centerline.
+   * Small meanders on top of the sim's path: a lateral, slightly irregular sine whose wavelength
+   * is `meanderWave` water widths (at least `meanderMinWave`) and whose amplitude is
+   * `meanderAmp` wavelengths, so small streams wiggle tightly and big rivers swing lazily.
    */
-  minFloor: 0.2,
-  /** Bed depth below the water surface: depthBase + depthScale * width. */
-  depthBase: 0.03,
-  depthScale: 0.05,
-  /** Lowest bed height while the river's water is above sea level. */
-  minBed: 0.006,
-  /** Water stays at least this far below the uncarved ground at the centerline. */
-  bankMin: 0.035,
-  /** ... and on its own cuts at most this deep (running downhill may cut deeper: gorges). */
-  maxCut: 0.14,
-  /** Bank slope (rise per world unit) at the source; divided by (1 + slopeWiden * width). */
-  bankSlope: 0.5,
-  slopeWiden: 1.6,
-  /** How far from the water's edge banks are shaped before the carve fades out. */
-  reach: 1.6,
-  /** Smooth-minimum radius blending the valley walls into the terrain. */
-  blend: 0.03,
-  /** Distance beyond the water's edge over which the ground looks wet. */
-  wetReach: 0.35,
+  meanderWave: 12,
+  meanderMinWave: 0.8,
+  meanderAmp: 0.07,
+  /** Water surface below the uncarved ground at the centerline: sinkBase + sinkScale * width. */
+  sinkBase: 0.004,
+  sinkScale: 0.012,
+  /** The water level never sits more than this below the uncarved ground. */
+  maxCut: 0.03,
+  /** Bed below the water at the centerline: bedBase + bedScale * width. */
+  bedBase: 0.003,
+  bedScale: 0.016,
+  /** The carve lowers the ground by at most this. */
+  maxCarve: 0.045,
+  /** Radius of the smooth (Gaussian-like) valley: valleyBase + valleyScale * half-width. */
+  valleyBase: 0.3,
+  valleyScale: 4,
+  /** Near the coast (ground height in this range) the carve fades out completely. */
+  coastLow: 0.012,
+  coastHigh: 0.07,
+  /** Carved land never drops below this (or its uncarved height), so the sea never floods in. */
+  minLand: 0.012,
+  /** Damp band: reaches this far past the water's edge (at least `wetMin` from the center). */
+  wetReach: 0.05,
+  wetMin: 0.14,
   /** Lowest water level (just under the sea surface, where the river meets the ocean). */
   seaWater: -0.02,
 };
@@ -93,11 +98,6 @@ const smoothstep = (a: number, b: number, x: number) => {
   return t * t * (3 - 2 * t);
 };
 
-function smin(a: number, b: number, k: number): number {
-  const h = Math.max(k - Math.abs(a - b), 0) / k;
-  return Math.min(a, b) - h * h * k * 0.25;
-}
-
 const pointKey = (p: readonly number[], i: number) => `${p[3 * i]},${p[3 * i + 1]},${p[3 * i + 2]}`;
 
 /**
@@ -112,12 +112,10 @@ export function createRiverCarver(
 ): RiverCarver {
   const L = RIVER_LOOK;
   const seed = map.detailSeed;
-  const warp = [21, 22, 23].map((k) =>
-    makeFractalNoise(subSeed(seed, k), { frequency: L.wiggleFrequency, octaves: 2 }),
-  );
   const jitter = makeFractalNoise(subSeed(seed, 24), { frequency: 30, octaves: 2 });
-  const wiggle = L.wiggle / PLANET_RADIUS;
+  const meanderNoise = makeFractalNoise(subSeed(seed, 25), { frequency: 1, octaves: 2 });
   const rivers = map.rivers.filter((r) => r.width.length >= 2);
+  const halfOf = (w: number) => cellSpacing * (L.halfBase + L.halfScale * w ** L.halfPower);
 
   // Confluences: a tributary's last point is a (non-last) point of the river it joins.
   const owner = new Map<string, { river: number; index: number }>();
@@ -130,7 +128,7 @@ export function createRiverCarver(
 
   const courses: (RiverCourse | undefined)[] = new Array(rivers.length);
   const ctrlToDense: Int32Array[] = new Array(rivers.length);
-  const extra: { depth: Float32Array; slope: Float32Array }[] = new Array(rivers.length);
+  const extra: { bed: Float32Array; valley: Float32Array }[] = new Array(rivers.length);
   const visiting = new Set<number>();
 
   const build = (ri: number): RiverCourse | undefined => {
@@ -150,24 +148,16 @@ export function createRiverCarver(
       if (i >= n) return 2 * P[3 * (n - 1) + k]! - P[3 * (n - 2) + k]!;
       return P[3 * i + k]!;
     };
-    const pts: number[] = [];
-    /** Appends a point: normalized, then displaced by the meander field and re-normalized. */
-    const emit = (x0: number, y0: number, z0: number) => {
-      const l0 = Math.hypot(x0, y0, z0);
-      const x = x0 / l0;
-      const y = y0 / l0;
-      const z = z0 / l0;
-      const wx = x + wiggle * warp[0]!(x, y, z);
-      const wy = y + wiggle * warp[1]!(x, y, z);
-      const wz = z + wiggle * warp[2]!(x, y, z);
-      const l1 = Math.hypot(wx, wy, wz);
-      pts.push(wx / l1, wy / l1, wz / l1);
+    const raw: number[] = [];
+    const emit = (x: number, y: number, z: number) => {
+      const l = Math.hypot(x, y, z);
+      raw.push(x / l, y / l, z / l);
     };
     const widths: number[] = [];
     const elev: number[] = [];
     const map2 = new Int32Array(n);
     for (let i = 0; i < n - 1; i++) {
-      map2[i] = pts.length / 3;
+      map2[i] = raw.length / 3;
       const dx = P[3 * i + 3]! - P[3 * i]!;
       const dy = P[3 * i + 4]! - P[3 * i + 1]!;
       const dz = P[3 * i + 5]! - P[3 * i + 2]!;
@@ -195,18 +185,99 @@ export function createRiverCarver(
         elev.push(river.elevation[i]! + (river.elevation[i + 1]! - river.elevation[i]!) * t);
       }
     }
-    map2[n - 1] = pts.length / 3;
+    map2[n - 1] = raw.length / 3;
     emit(P[3 * (n - 1)]!, P[3 * (n - 1) + 1]!, P[3 * (n - 1) + 2]!);
     widths.push(river.width[n - 1]!);
     elev.push(river.elevation[n - 1]!);
-
     const count = widths.length;
-    const points = Float64Array.from(pts);
+
+    // Meanders: lateral offsets along the raw course, phase advancing by wavelengths.
+    const rawAlong = new Float32Array(count);
+    for (let i = 1; i < count; i++) {
+      rawAlong[i] =
+        rawAlong[i - 1]! +
+        Math.hypot(
+          raw[3 * i]! - raw[3 * i - 3]!,
+          raw[3 * i + 1]! - raw[3 * i - 2]!,
+          raw[3 * i + 2]! - raw[3 * i - 1]!,
+        ) *
+          PLANET_RADIUS;
+    }
+    const rawTotal = rawAlong[count - 1]!;
+    const pts = new Float64Array(3 * count);
+    // A tributary bends into its parent's (already meandering) junction point.
+    let dJoin: [number, number, number] | null = null;
+    let blendLen = 0;
+    if (parent && join) {
+      const at = ctrlToDense[join.river]![join.index]!;
+      dJoin = [
+        parent.points[3 * at]! - raw[3 * (count - 1)]!,
+        parent.points[3 * at + 1]! - raw[3 * (count - 1) + 1]!,
+        parent.points[3 * at + 2]! - raw[3 * (count - 1) + 2]!,
+      ];
+      const endWave = Math.max(L.meanderMinWave, L.meanderWave * 2 * halfOf(widths[count - 1]!));
+      blendLen = Math.max(endWave, 3 * parent.half[at]!);
+    }
+    const phase0 = 6.2831853 * meanderNoise(ri * 0.731, 3.7, 1.1);
+    let phase = 0;
+    for (let i = 0; i < count; i++) {
+      const a = rawAlong[i]!;
+      const wave = Math.max(L.meanderMinWave, L.meanderWave * 2 * halfOf(widths[i]!));
+      if (i > 0) phase += (a - rawAlong[i - 1]!) / wave;
+      const j0 = Math.max(0, i - 1);
+      const j1 = Math.min(count - 1, i + 1);
+      const tx = raw[3 * j1]! - raw[3 * j0]!;
+      const ty = raw[3 * j1 + 1]! - raw[3 * j0 + 1]!;
+      const tz = raw[3 * j1 + 2]! - raw[3 * j0 + 2]!;
+      const px = raw[3 * i]!;
+      const py = raw[3 * i + 1]!;
+      const pz = raw[3 * i + 2]!;
+      // Lateral direction: tangent x up.
+      let sx = ty * pz - tz * py;
+      let sy = tz * px - tx * pz;
+      let sz = tx * py - ty * px;
+      const sl = Math.hypot(sx, sy, sz) || 1;
+      sx /= sl;
+      sy /= sl;
+      sz /= sl;
+      // Irregular: the phase wanders and the amplitude swells and fades (some straight reaches).
+      const irregular = meanderNoise(phase * 0.4, ri * 1.37, 0.5);
+      const swell = Math.max(0, 0.55 + 1.6 * meanderNoise(phase * 0.22, ri * 1.37, 4.2));
+      const amp = L.meanderAmp * wave * swell * smoothstep(0, 1.5 * wave, a);
+      const off =
+        (amp *
+          (Math.sin(6.2831853 * phase + phase0 + 3 * irregular) +
+            0.3 * Math.sin(6.2831853 * 2.3 * phase + 1.7 * phase0))) /
+        PLANET_RADIUS;
+      let ox = sx * off;
+      let oy = sy * off;
+      let oz = sz * off;
+      if (dJoin) {
+        const s = smoothstep(rawTotal - blendLen, rawTotal, a);
+        ox += (dJoin[0] - ox) * s;
+        oy += (dJoin[1] - oy) * s;
+        oz += (dJoin[2] - oz) * s;
+      }
+      const x = px + ox;
+      const y = py + oy;
+      const z = pz + oz;
+      const l = Math.hypot(x, y, z);
+      pts[3 * i] = x / l;
+      pts[3 * i + 1] = y / l;
+      pts[3 * i + 2] = z / l;
+    }
+    if (dJoin && parent && join) {
+      // Exactly on the parent's point (no rounding drift).
+      const at = ctrlToDense[join.river]![join.index]!;
+      for (let k = 0; k < 3; k++) pts[3 * (count - 1) + k] = parent.points[3 * at + k]!;
+    }
+
+    const points = pts;
     const water = new Float32Array(count);
     const half = new Float32Array(count);
     const along = new Float32Array(count);
-    const depth = new Float32Array(count);
-    const slope = new Float32Array(count);
+    const bed = new Float32Array(count);
+    const valley = new Float32Array(count);
     let dist = 0;
     for (let i = 0; i < count; i++) {
       if (i > 0) {
@@ -221,12 +292,12 @@ export function createRiverCarver(
       const w = widths[i]!;
       const jit =
         1 + L.widthJitter * jitter(points[3 * i]!, points[3 * i + 1]!, points[3 * i + 2]!);
-      half[i] = cellSpacing * (L.halfBase + L.halfScale * w) * jit;
-      depth[i] = L.depthBase + L.depthScale * w;
-      slope[i] = L.bankSlope / (1 + L.slopeWiden * w);
+      half[i] = halfOf(w) * jit;
+      bed[i] = L.bedBase + L.bedScale * w;
+      valley[i] = L.valleyBase + L.valleyScale * half[i]!;
       const g = ground(points[3 * i]!, points[3 * i + 1]!, points[3 * i + 2]!);
       const target = Math.max(0, elev[i]!) * LAND_SCALE;
-      water[i] = Math.max(Math.min(target, g - L.bankMin), g - L.maxCut);
+      water[i] = Math.max(Math.min(target, g - (L.sinkBase + L.sinkScale * w)), g - L.maxCut);
     }
     // Smooth the water surface, then make it non-increasing downstream.
     for (let pass = 0; pass < 4; pass++) {
@@ -254,7 +325,7 @@ export function createRiverCarver(
     const course: RiverCourse = { points, water, half, along, joinHalf };
     courses[ri] = course;
     ctrlToDense[ri] = map2;
-    extra[ri] = { depth, slope };
+    extra[ri] = { bed, valley };
     visiting.delete(ri);
     return course;
   };
@@ -267,8 +338,8 @@ export function createRiverCarver(
   const P = new Float64Array(3 * total);
   const W = new Float32Array(total);
   const H = new Float32Array(total);
-  const D = new Float32Array(total);
-  const S = new Float32Array(total);
+  const B = new Float32Array(total);
+  const V = new Float32Array(total);
   const segs: number[] = [];
   let off = 0;
   courses.forEach((c, ri) => {
@@ -278,8 +349,8 @@ export function createRiverCarver(
     P.set(c.points, 3 * off);
     W.set(c.water, off);
     H.set(c.half, off);
-    D.set(ex.depth, off);
-    S.set(ex.slope, off);
+    B.set(ex.bed, off);
+    V.set(ex.valley, off);
     for (let i = 0; i < cnt - 1; i++) segs.push(off + i);
     off += cnt;
   });
@@ -293,7 +364,8 @@ export function createRiverCarver(
     const my = P[3 * s + 1]! + P[3 * s + 4]!;
     const mz = P[3 * s + 2]! + P[3 * s + 5]!;
     hint = cellAtDirection(grid, mx, my, mz, hint);
-    const reach = (Math.max(H[s]!, H[s + 1]!, L.minFloor) + L.reach + L.step) / PLANET_RADIUS;
+    const wr = Math.max(L.wetMin, Math.max(H[s]!, H[s + 1]!) + L.wetReach);
+    const reach = (Math.max(V[s]!, V[s + 1]!, wr) + L.step) / PLANET_RADIUS;
     const k = Math.ceil(reach / spacingUnit + 0.75);
     for (const c of cellsInRange(grid, hint, k)) {
       let b = buckets.get(c);
@@ -313,7 +385,7 @@ export function createRiverCarver(
       carver.wet = 0;
       const bucket = bucketArr.get(near);
       if (!bucket) return h;
-      let best = Infinity;
+      let cut = 0;
       let bestD = Infinity;
       let bestWater = -Infinity;
       let bestE = 0;
@@ -336,36 +408,34 @@ export function createRiverCarver(
         const qy = py - by * t;
         const qz = pz - bz * t;
         const d = Math.sqrt(qx * qx + qy * qy + qz * qz) * PLANET_RADIUS;
-        const half = H[s]! + (H[s + 1]! - H[s]!) * t;
-        const e = Math.max(half, L.minFloor);
-        const R = e + L.reach;
-        if (d >= R) continue;
+        const e = H[s]! + (H[s + 1]! - H[s]!) * t;
+        const R = V[s]! + (V[s + 1]! - V[s]!) * t;
+        const wr = Math.max(L.wetMin, e + L.wetReach);
+        if (d >= R && d >= wr) continue;
         const w = W[s]! + (W[s + 1]! - W[s]!) * t;
-        let T: number;
-        if (d < e) {
-          // Above sea level the bed stays above it too, so the sea never floods up the channel.
-          const dep = Math.min(D[s]! + (D[s + 1]! - D[s]!) * t, Math.max(0, w - L.minBed));
-          T = w - dep * (1 - smoothstep(0.55 * e, e, d));
-        } else {
-          const sl = S[s]! + (S[s + 1]! - S[s]!) * t;
-          const o = d - e;
-          T = w + sl * o * (1 + 0.6 * o);
+        if (d < R) {
+          // Smooth, compact Gaussian-like valley towards a shallow bed under the water.
+          const r = d / R;
+          const k = (1 - r * r) ** 3;
+          const bedH = w - (B[s]! + (B[s + 1]! - B[s]!) * t);
+          const c = Math.min(L.maxCarve, Math.max(0, h - bedH)) * k;
+          if (c > cut) cut = c;
         }
-        const cut = smoothstep(0.7 * R, R, d);
-        T += 2 * cut * cut;
-        if (T < best) best = T;
         if (d < bestD) {
           bestD = d;
           bestWater = w;
           bestE = e;
         }
-        const wt = 1 - smoothstep(e, e + L.wetReach, d);
+        const strength = 0.45 + 0.55 * smoothstep(0.03, 0.2, e);
+        const wt = (1 - smoothstep(0.7 * e, wr, d)) * strength;
         if (wt > wet) wet = wt;
       }
-      if (best === Infinity) return h;
       carver.wet = wet;
-      if (bestD < bestE * 1.15) carver.water = bestWater;
-      return smin(h, best, L.blend);
+      if (bestD < bestE * 1.1) carver.water = bestWater;
+      if (cut <= 0) return h;
+      // No carving near the coast: the sea must never flood up a channel.
+      cut *= smoothstep(L.coastLow, L.coastHigh, h);
+      return Math.max(h - cut, Math.min(h, L.minLand));
     },
   };
   return carver;

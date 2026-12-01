@@ -224,9 +224,9 @@ export function createTerrainMaterial(textures: GroundTextures): MeshStandardMat
             float texMix = smoothstep(-0.05, 0.01, ffH);
             // Large-scale brightness variation hides texture repeats from orbit.
             albedo *= 0.85 + 0.3 * ffN1;
-            // Damp riverbanks and beds: darker, slightly muddier ground.
-            float ffWet = vWet * (0.75 + 0.25 * ffN2);
-            albedo = mix(albedo, albedo * vec3(0.62, 0.6, 0.52), ffWet);
+            // Damp riverbanks: a narrow, slightly darker and greener band.
+            float ffWet = vWet * (0.7 + 0.3 * ffN2);
+            albedo = mix(albedo, albedo * vec3(0.84, 0.9, 0.78), ffWet);
             ffCol = mix(ffCol, albedo, texMix);
             ffObjN = normalize(ffObjN + bend * texMix);
           }
@@ -236,7 +236,7 @@ export function createTerrainMaterial(textures: GroundTextures): MeshStandardMat
       .replace(
         '#include <roughnessmap_fragment>',
         /* glsl */ `#include <roughnessmap_fragment>
-        roughnessFactor *= 1.0 - 0.3 * vWet;`,
+        roughnessFactor *= 1.0 - 0.15 * vWet;`,
       )
       .replace(
         '#include <normal_fragment_maps>',
