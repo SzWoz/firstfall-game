@@ -3,17 +3,24 @@
  * stored). The lattice samples the continuous surface height, so rivers follow the real downhill
  * terrain rather than the game cells:
  *
- * 1. priority flood from all water nodes gives every land node a downstream neighbor and a filled
- *    level that never rises downstream (pits are filled, flats get a tiny slope);
+ * 1. priority flood from all water nodes over the height plus a low-frequency bias gives every
+ *    land node a downstream neighbor (pits are filled, flats get a tiny slope); the bias makes
+ *    flow paths curve across gentle slopes;
  * 2. rain-weighted flow accumulates downstream; the highest-flow nodes are river nodes, extended
- *    upstream into their wettest headwaters; tiny or purely lowland systems are dropped;
+ *    upstream into their wettest headwaters; small systems and those draining only lowlands
+ *    (unless they carry a wet plain's large discharge) are dropped;
  * 3. the river tree is split into polylines (the main stem keeps the larger branch at every
- *    confluence), smoothed and given deterministic noise meanders. Tributaries end exactly on a
- *    point of the river they join; main stems end inside a sea or lake cell.
+ *    confluence); short or minor tributaries and deeply nested ones are pruned;
+ * 4. each polyline is warped by one smooth field shared by all rivers (large-scale wandering),
+ *    smoothed, splined, resampled by arclength and given meanders whose wavelength and amplitude
+ *    grow with width. Meanders fade out at sources, confluences and mouths and are limited by
+ *    the course's bends and the distance to other rivers, so courses never cross. Tributaries end
+ *    exactly on a point of the river they join; main stems end at their first point in the sea or
+ *    a lake. The water level is the ground height, never rising downstream.
  */
 import { PLANETGEN } from './data/planetgen';
 import { cellAtDirection, getGrid, type CellId, type SphereGrid } from './grid';
-import { makeFractalNoise } from './noise';
+import { makeFractalNoise, subSeed } from './noise';
 import type { River } from './types';
 
 export interface RiverInput {
@@ -122,6 +129,40 @@ function mainUpstream(ups: readonly number[], flow: Float64Array, ok: (i: number
   return best;
 }
 
+type Vec = [number, number, number];
+
+const unit = (x: number, y: number, z: number): Vec => {
+  const l = Math.sqrt(x * x + y * y + z * z);
+  return [x / l, y / l, z / l];
+};
+const dist = (a: Vec, b: Vec) =>
+  Math.sqrt((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2);
+const smoothstep = (t: number) => {
+  const c = Math.min(1, Math.max(0, t));
+  return c * c * (3 - 2 * c);
+};
+
+/** A smooth sine-like wave in [-1, 1] with period 1 (two parabola arcs, no trigonometry). */
+function wave(t: number): number {
+  const u = t - Math.floor(t);
+  const x = u < 0.5 ? u : u - 0.5;
+  const v = 16 * x * (0.5 - x);
+  return u < 0.5 ? v : -v;
+}
+
+/** Uniform Catmull-Rom between b and c (a, d the outer neighbors), projected onto the sphere. */
+function catmullRom(a: Vec, b: Vec, c: Vec, d: Vec, t: number): Vec {
+  const t2 = t * t;
+  const t3 = t2 * t;
+  const k = (i: 0 | 1 | 2) =>
+    0.5 *
+    (2 * b[i] +
+      (c[i] - a[i]) * t +
+      (2 * a[i] - 5 * b[i] + 4 * c[i] - d[i]) * t2 +
+      (3 * b[i] - a[i] - 3 * c[i] + d[i]) * t3);
+  return unit(k(0), k(1), k(2));
+}
+
 export function traceRivers(input: RiverInput): RiverResult {
   const P = PLANETGEN.rivers;
   const lat = getGrid(P.latticeFrequency);
@@ -130,21 +171,32 @@ export function traceRivers(input: RiverInput): RiverResult {
   const px = (i: number) => C[3 * i] as number;
   const py = (i: number) => C[3 * i + 1] as number;
   const pz = (i: number) => C[3 * i + 2] as number;
+  const posOf = (i: number): Vec => [px(i), py(i), pz(i)];
 
-  // Sample the lattice.
+  // Sample the lattice. Drainage runs over the height plus a low-frequency bias, so flow paths
+  // curve across gentle slopes instead of running straight down the lattice.
+  const drainBias = makeFractalNoise(subSeed(input.seed, 1), {
+    frequency: P.drainNoiseFrequency,
+    octaves: 2,
+  });
   const cellOf = new Int32Array(n);
   const water = new Uint8Array(n);
   const height = new Float64Array(n);
+  const drain = new Float64Array(n);
   let hint: CellId = 0;
   for (let i = 0; i < n; i++) {
     hint = cellAtDirection(input.grid, px(i), py(i), pz(i), hint);
     cellOf[i] = hint;
-    if (input.isWater(hint)) water[i] = 1;
-    else height[i] = input.height(px(i), py(i), pz(i));
+    if (input.isWater(hint)) {
+      water[i] = 1;
+      continue;
+    }
+    height[i] = input.height(px(i), py(i), pz(i));
+    drain[i] = Math.max(0, height[i]! + P.drainNoise * drainBias(px(i), py(i), pz(i)));
   }
 
   // Drainage and rain-weighted flow (upstream nodes come later in `order`).
-  const { down, level, order } = priorityFlood(lat.neighbors, water, height, 1e-5);
+  const { down, order } = priorityFlood(lat.neighbors, water, drain, 1e-5);
   const flow = new Float64Array(n);
   const ups: number[][] = Array.from({ length: n }, () => []);
   for (let k = order.length - 1; k >= 0; k--) {
@@ -178,7 +230,16 @@ export function traceRivers(input: RiverInput): RiverResult {
     }
   }
 
-  // Drop small systems and those that never leave the lowlands.
+  // Highest ground each node drains (its whole catchment, not only the river nodes).
+  const catchTop = Float64Array.from(height);
+  for (let k = order.length - 1; k >= 0; k--) {
+    const i = order[k] as number;
+    const d = down[i] as number;
+    if (!water[d]) catchTop[d] = Math.max(catchTop[d] as number, catchTop[i] as number);
+  }
+
+  // Drop small systems, and those whose catchment never leaves the lowlands unless they drain a
+  // large wet plain (`r` is the system's last land node, so flow[r] is its discharge).
   const root = new Int32Array(n).fill(-1);
   const size = new Map<number, number>();
   const top = new Map<number, number>();
@@ -188,13 +249,14 @@ export function traceRivers(input: RiverInput): RiverResult {
     const r = water[d] ? i : (root[d] as number);
     root[i] = r;
     size.set(r, (size.get(r) ?? 0) + 1);
-    top.set(r, Math.max(top.get(r) ?? 0, level[i] as number));
+    top.set(r, Math.max(top.get(r) ?? 0, catchTop[i] as number));
   }
   for (const i of order) {
     if (!isRiver(i)) continue;
     const r = root[i] as number;
-    if ((size.get(r) as number) < P.minNodes || (top.get(r) as number) < P.minSourceHeight)
-      river[i] = 0;
+    const lowland =
+      (top.get(r) as number) < P.minSourceHeight && (flow[r] as number) < P.lowlandFlow * cut;
+    if ((size.get(r) as number) < P.minNodes || lowland) river[i] = 0;
   }
 
   // Split the trees into polylines: a line runs down while it is its next node's main branch.
@@ -241,99 +303,328 @@ export function traceRivers(input: RiverInput): RiverResult {
     depth[k] = d;
     return d;
   };
-  const sequence = lines.map((_, k) => k).sort((a, b) => depthOf(a) - depthOf(b) || a - b);
+  const sequence0 = lines.map((_, k) => k).sort((a, b) => depthOf(a) - depthOf(b) || a - b);
 
-  // Lattice spacing (chord between neighbors), for meander amplitude.
+  // Hierarchy: keep a tributary only if its parent stays, it is long enough, carries a real share
+  // of the water at the confluence and is not nested too deep. Dropped lines take their own
+  // tributaries with them.
+  const keep = new Uint8Array(lines.length);
+  for (const k of sequence0) {
+    const line = lines[k] as Line;
+    if (!line.joins) {
+      keep[k] = 1;
+      continue;
+    }
+    const last = line.nodes[line.nodes.length - 1] as number;
+    keep[k] =
+      keep[lineOf[line.end] as number] &&
+      depthOf(k) <= P.maxTributaryDepth &&
+      line.nodes.length >= P.minTributaryNodes &&
+      (flow[last] as number) >= P.tributaryFlow * (flow[line.end] as number)
+        ? 1
+        : 0;
+  }
+  const sequence = sequence0.filter((k) => keep[k]);
+  for (const k of sequence0) if (!keep[k]) for (const v of (lines[k] as Line).nodes) river[v] = 0;
+
+  // Water level: the ground height, never rising downstream (upstream nodes first).
+  const surface = new Float64Array(n);
+  for (const i of order) if (isRiver(i)) surface[i] = height[i] as number;
+  for (let k = order.length - 1; k >= 0; k--) {
+    const i = order[k] as number;
+    const d = down[i] as number;
+    if (isRiver(i) && isRiver(d)) surface[d] = Math.min(surface[d] as number, surface[i] as number);
+  }
+
+  // Confluences: nodes where a kept tributary joins.
+  const junction = new Set<number>();
+  for (const k of sequence) if ((lines[k] as Line).joins) junction.add((lines[k] as Line).end);
+
+  // Lattice spacing (chord between neighbors): the length unit of the shape knobs.
   const nb0 = (lat.neighbors[0] as number[])[0] as number;
-  const spacing = Math.sqrt(
-    (px(0) - px(nb0)) ** 2 + (py(0) - py(nb0)) ** 2 + (pz(0) - pz(nb0)) ** 2,
-  );
-  const meander = makeFractalNoise(input.seed, { frequency: P.meanderFrequency, octaves: 2 });
+  const spacing = dist(posOf(0), posOf(nb0));
   let maxFlow = 0;
   for (const i of order) if (isRiver(i)) maxFlow = Math.max(maxFlow, flow[i] as number);
+
+  // Large-scale wandering: one smooth tangential displacement field for every river node, so
+  // neighboring rivers bend together and never fold over each other.
+  const warpX = makeFractalNoise(subSeed(input.seed, 2), {
+    frequency: P.warpFrequency,
+    octaves: 2,
+  });
+  const warpY = makeFractalNoise(subSeed(input.seed, 3), {
+    frequency: P.warpFrequency,
+    octaves: 2,
+  });
+  const warpZ = makeFractalNoise(subSeed(input.seed, 4), {
+    frequency: P.warpFrequency,
+    octaves: 2,
+  });
+  const warped = new Map<number, Vec>();
+  for (const i of order) {
+    if (!isRiver(i)) continue;
+    const [x, y, z] = posOf(i);
+    let dx = warpX(x, y, z);
+    let dy = warpY(x, y, z);
+    let dz = warpZ(x, y, z);
+    const dot = dx * x + dy * y + dz * z;
+    dx -= dot * x;
+    dy -= dot * y;
+    dz -= dot * z;
+    const a = P.warp * spacing;
+    const q = unit(x + a * dx, y + a * dy, z + a * dz);
+    // Keep the node on land: the warp only bends a course, it never pushes it into the water.
+    const c = cellAtDirection(input.grid, q[0], q[1], q[2], cellOf[i] as number);
+    warped.set(i, input.isWater(c) ? posOf(i) : q);
+  }
+
+  // Clearance between rivers: warped nodes bucketed by game cell.
+  const bucket = new Map<CellId, number[]>();
+  for (const [i, q] of warped) {
+    const c = cellAtDirection(input.grid, q[0], q[1], q[2], cellOf[i] as number);
+    const list = bucket.get(c);
+    if (list) list.push(i);
+    else bucket.set(c, [i]);
+  }
+  const clearance = (q: Vec, line: number, near: CellId): number => {
+    let best = Infinity;
+    for (const c of [near, ...(input.grid.neighbors[near] as number[])]) {
+      for (const v of bucket.get(c) ?? []) {
+        if (lineOf[v] === line) continue;
+        best = Math.min(best, dist(q, warped.get(v) as Vec));
+      }
+    }
+    return best;
+  };
+
+  const phaseNoise = makeFractalNoise(subSeed(input.seed, 5), {
+    frequency: P.meanderNoiseFrequency,
+    octaves: 2,
+  });
+  // Amplitude varies more slowly, so calm reaches alternate with strongly meandering ones.
+  const ampNoise = makeFractalNoise(subSeed(input.seed, 6), {
+    frequency: P.meanderNoiseFrequency / 2,
+    octaves: 2,
+  });
+  const [lambda0, lambda1] = P.meanderWavelength;
+  const wavelength = (w: number) => (lambda0 + (lambda1 - lambda0) * w) * spacing;
 
   /**
    * The mouth: half-way from the first water node to its cell's center, so it lies clearly inside
    * that sea or lake cell (lattice nodes can sit exactly on a cell boundary).
    */
-  const mouthPoint = (v: number): [number, number, number] => {
+  const mouthPoint = (v: number): Vec => {
     const c = cellOf[v] as number;
     const g = input.grid.centers;
-    const x = (px(v) + (g[3 * c] as number)) / 2;
-    const y = (py(v) + (g[3 * c + 1] as number)) / 2;
-    const z = (pz(v) + (g[3 * c + 2] as number)) / 2;
-    const len = Math.sqrt(x * x + y * y + z * z);
-    return [x / len, y / len, z / len];
+    return unit(
+      (px(v) + (g[3 * c] as number)) / 2,
+      (py(v) + (g[3 * c + 1] as number)) / 2,
+      (pz(v) + (g[3 * c + 2] as number)) / 2,
+    );
   };
 
-  /** Final (rounded) position of every polyline node, so tributaries can end exactly on it. */
-  const finalPos = new Map<number, [number, number, number]>();
+  /** Final (rounded) position of every confluence node, so tributaries end exactly on it. */
+  const finalPos = new Map<number, Vec>();
   const out: { river: River; head: number }[] = [];
   for (const k of sequence) {
     const line = lines[k] as Line;
-    const pts: [number, number, number][] = line.nodes.map((v) => [px(v), py(v), pz(v)]);
-    pts.push(
-      line.joins ? (finalPos.get(line.end) as [number, number, number]) : mouthPoint(line.end),
-    );
-    const m = pts.length;
+    const { nodes } = line;
+    const m = nodes.length + 1;
+    const pts: Vec[] = nodes.map((v) => warped.get(v) as Vec);
+    pts.push(line.joins ? (finalPos.get(line.end) as Vec) : mouthPoint(line.end));
+    // Width and water level per polyline point (the last is the confluence or mouth).
+    const nodeW: number[] = [];
+    let wmax = 0;
+    for (const v of nodes) {
+      wmax = Math.max(wmax, Math.max(0.001, round(Math.sqrt((flow[v] as number) / maxFlow), 3)));
+      nodeW.push(wmax);
+    }
+    nodeW.push(wmax);
+    const nodeE = nodes.map((v) => surface[v] as number);
+    nodeE.push(line.joins ? (surface[line.end] as number) : 0);
+
     for (let pass = 0; pass < P.smoothing; pass++) {
-      const prev = pts.map((p) => [...p] as [number, number, number]);
+      const prev = pts.map((p) => [...p] as Vec);
       for (let i = 1; i < m - 1; i++) {
-        const a = prev[i - 1] as number[];
-        const b = prev[i] as number[];
-        const c = prev[i + 1] as number[];
-        const x = 0.25 * a[0]! + 0.5 * b[0]! + 0.25 * c[0]!;
-        const y = 0.25 * a[1]! + 0.5 * b[1]! + 0.25 * c[1]!;
-        const z = 0.25 * a[2]! + 0.5 * b[2]! + 0.25 * c[2]!;
-        const len = Math.sqrt(x * x + y * y + z * z);
-        pts[i] = [x / len, y / len, z / len];
+        const a = prev[i - 1] as Vec;
+        const b = prev[i] as Vec;
+        const c = prev[i + 1] as Vec;
+        pts[i] = unit(
+          0.25 * a[0] + 0.5 * b[0] + 0.25 * c[0],
+          0.25 * a[1] + 0.5 * b[1] + 0.25 * c[1],
+          0.25 * a[2] + 0.5 * b[2] + 0.25 * c[2],
+        );
       }
     }
-    // Meanders: sideways noise offsets, fading out at both ends.
-    const bent = pts.map((p) => [...p] as [number, number, number]);
-    for (let i = 1; i < m - 1; i++) {
-      const [x, y, z] = pts[i] as number[] as [number, number, number];
-      const a = pts[i - 1] as number[];
-      const c = pts[i + 1] as number[];
-      const tx = c[0]! - a[0]!;
-      const ty = c[1]! - a[1]!;
-      const tz = c[2]! - a[2]!;
-      // side = tangent x up
-      let sx = ty * z - tz * y;
-      let sy = tz * x - tx * z;
-      let sz = tx * y - ty * x;
-      const sl = Math.sqrt(sx * sx + sy * sy + sz * sz);
-      if (sl < 1e-12) continue;
-      sx /= sl;
-      sy /= sl;
-      sz /= sl;
-      const fade = Math.min(1, i / 3, (m - 1 - i) / 3);
-      const f = P.meanderFrequency;
-      const off = meander(x * f, y * f, z * f) * P.meander * spacing * fade;
-      const bx = x + sx * off;
-      const by = y + sy * off;
-      const bz = z + sz * off;
-      const len = Math.sqrt(bx * bx + by * by + bz * bz);
-      bent[i] = [bx / len, by / len, bz / len];
+
+    // A dense spline through the points, with arclength and the polyline parameter u.
+    const DENSE = 8;
+    const dense: Vec[] = [];
+    const du: number[] = [];
+    for (let i = 0; i < m - 1; i++) {
+      const a = pts[Math.max(0, i - 1)] as Vec;
+      const b = pts[i] as Vec;
+      const c = pts[i + 1] as Vec;
+      const d = pts[Math.min(m - 1, i + 2)] as Vec;
+      for (let j = 0; j < DENSE; j++) {
+        dense.push(j === 0 ? b : catmullRom(a, b, c, d, j / DENSE));
+        du.push(i + j / DENSE);
+      }
     }
+    dense.push(pts[m - 1] as Vec);
+    du.push(m - 1);
+    const S = [0];
+    for (let j = 1; j < dense.length; j++)
+      S.push((S[j - 1] as number) + dist(dense[j - 1] as Vec, dense[j] as Vec));
+    const at = <T>(arr: readonly T[], u: number, f: (a: T, b: T, t: number) => number) => {
+      const i = Math.min(m - 2, Math.floor(u));
+      return f(arr[i] as T, arr[i + 1] as T, u - i);
+    };
+    const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+
+    // Anchors: the source, every confluence and the end stay exactly where they are.
+    const anchors: number[] = [0];
+    for (let i = 1; i < m - 1; i++) if (junction.has(nodes[i] as number)) anchors.push(i * DENSE);
+    anchors.push(dense.length - 1);
+
+    // Resample by arclength: spacing follows the local meander wavelength.
+    const base: Vec[] = [];
+    const bu: number[] = [];
+    const bs: number[] = [];
+    const isAnchor: boolean[] = [];
+    let j = 0;
+    for (let a = 0; a + 1 < anchors.length; a++) {
+      const ja = anchors[a] as number;
+      const jb = anchors[a + 1] as number;
+      const sa = S[ja] as number;
+      const sb = S[jb] as number;
+      const wm = at(nodeW, (du[ja]! + du[jb]!) / 2, lerp);
+      const count = Math.max(1, Math.round((sb - sa) / (wavelength(wm) / P.pointsPerWave)));
+      for (let c = 0; c < count; c++) {
+        const s = sa + ((sb - sa) * c) / count;
+        while (j + 1 < dense.length && (S[j + 1] as number) <= s) j++;
+        if (c === 0) {
+          j = ja;
+          base.push(dense[ja] as Vec);
+          bu.push(du[ja] as number);
+          isAnchor.push(true);
+        } else {
+          const t =
+            (s - (S[j] as number)) / Math.max(1e-12, (S[j + 1] as number) - (S[j] as number));
+          const p = dense[j] as Vec;
+          const q = dense[j + 1] as Vec;
+          base.push(unit(lerp(p[0], q[0], t), lerp(p[1], q[1], t), lerp(p[2], q[2], t)));
+          bu.push(lerp(du[j] as number, du[j + 1] as number, t));
+          isAnchor.push(false);
+        }
+        bs.push(s);
+      }
+    }
+    base.push(dense[dense.length - 1] as Vec);
+    bu.push(m - 1);
+    bs.push(S[S.length - 1] as number);
+    isAnchor.push(true);
+    const nb = base.length;
+
+    // Meanders: a sideways wave along the arclength. Wavelength and amplitude grow with width
+    // (lazy loops downstream, tight wiggles upstream); phase speed and amplitude vary with noise.
+    // The wave fades out at anchors, and is limited by the course's own bends and by the distance
+    // to other rivers, so it never loops over itself or into a neighbor.
+    const anchorS = bs.filter((_, i) => isAnchor[i]);
+    const tangent = (i: number): Vec => {
+      const a = base[Math.max(0, i - 1)] as Vec;
+      const c = base[Math.min(nb - 1, i + 1)] as Vec;
+      return [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+    };
+    const bend: number[] = base.map((_, i) => {
+      if (i === 0 || i === nb - 1) return 0;
+      const t0 = unit(...tangentOf(base[i - 1] as Vec, base[i] as Vec));
+      const t1 = unit(...tangentOf(base[i] as Vec, base[i + 1] as Vec));
+      return dist(t0, t1) / Math.max(1e-12, dist(base[i - 1] as Vec, base[i + 1] as Vec) / 2);
+    });
+    const head0 = base[0] as Vec;
+    let phase = 0.5 + 0.5 * phaseNoise(head0[1] + 7.1, head0[2] - 3.3, head0[0] + 1.7);
     const path: number[] = [];
     const width: number[] = [];
     const elevation: number[] = [];
-    let w = 0;
-    for (let i = 0; i < m; i++) {
-      const p = bent[i] as [number, number, number];
-      const q: [number, number, number] =
-        i === m - 1 && line.joins ? p : [round(p[0], 5), round(p[1], 5), round(p[2], 5)];
-      path.push(q[0], q[1], q[2]);
-      const v = line.nodes[i];
-      if (v !== undefined) {
-        finalPos.set(v, q);
-        w = Math.max(w, Math.max(0.001, round(Math.sqrt((flow[v] as number) / maxFlow), 3)));
+    let cellHint = cellOf[nodes[0] as number] as number;
+    for (let i = 0; i < nb; i++) {
+      const q = base[i] as Vec;
+      const w = at(nodeW, bu[i] as number, lerp);
+      const lam = wavelength(w);
+      if (i > 0) {
+        const jitter = 1 + P.meanderJitter * phaseNoise(q[0], q[1], q[2]);
+        phase += (dist(q, base[i - 1] as Vec) / lam) * Math.max(0.2, jitter);
       }
-      width.push(w);
-      elevation.push(i === m - 1 && !line.joins ? 0 : round(level[v ?? line.end] as number, 3));
+      let p = q;
+      if (!isAnchor[i]) {
+        const s = bs[i] as number;
+        let gap = Infinity;
+        for (const a of anchorS) gap = Math.min(gap, Math.abs(a - s));
+        let bendMax = 0;
+        for (let b = Math.max(0, i - 2); b <= Math.min(nb - 1, i + 2); b++)
+          bendMax = Math.max(bendMax, bend[b] as number);
+        const near = cellAtDirection(input.grid, q[0], q[1], q[2], cellHint);
+        cellHint = near;
+        const amp = Math.min(
+          P.meanderAmplitude *
+            lam *
+            Math.min(1.6, Math.max(0.1, 0.9 + P.meanderVariation * ampNoise(q[0], q[1], q[2]))),
+          P.maxBend / Math.max(1e-9, bendMax),
+          P.clearance * clearance(q, k, near),
+        );
+        const off = amp * smoothstep(gap / (0.5 * lam)) * wave(phase);
+        const t = tangent(i);
+        const side = unit(
+          t[1] * q[2] - t[2] * q[1],
+          t[2] * q[0] - t[0] * q[2],
+          t[0] * q[1] - t[1] * q[0],
+        );
+        for (const f of [1, 0.5, 0.25]) {
+          const r = unit(
+            q[0] + side[0] * off * f,
+            q[1] + side[1] * off * f,
+            q[2] + side[2] * off * f,
+          );
+          if (!input.isWater(cellAtDirection(input.grid, r[0], r[1], r[2], near))) {
+            p = r;
+            break;
+          }
+        }
+      }
+      const last = i === nb - 1;
+      const fixed: Vec = last && line.joins ? p : [round(p[0], 5), round(p[1], 5), round(p[2], 5)];
+      path.push(fixed[0], fixed[1], fixed[2]);
+      width.push(round(w, 3));
+      elevation.push(last && !line.joins ? 0 : round(at(nodeE, bu[i] as number, lerp), 3));
+      if (isAnchor[i] && !last) {
+        const node = nodes[Math.round(bu[i] as number)];
+        if (node !== undefined && junction.has(node)) finalPos.set(node, fixed);
+      }
     }
-    out.push({ river: { path, width, elevation }, head: line.nodes[0] as number });
+    // A mouth's spline can reach the coast a little early: the river ends at its first point in
+    // the water (after the last confluence, so every tributary still finds its point).
+    if (!line.joins) {
+      let lastJoin = 0;
+      for (let i = 0; i < nb; i++)
+        if (isAnchor[i] && junction.has(nodes[Math.round(bu[i]!)]!)) lastJoin = i;
+      for (let i = lastJoin + 1; i < nb - 1; i++) {
+        const c = cellAtDirection(
+          input.grid,
+          path[3 * i]!,
+          path[3 * i + 1]!,
+          path[3 * i + 2]!,
+          cellHint,
+        );
+        if (!input.isWater(c)) continue;
+        path.length = 3 * (i + 1);
+        width.length = i + 1;
+        elevation.length = i + 1;
+        elevation[i] = 0;
+        break;
+      }
+    }
+    out.push({ river: { path, width, elevation }, head: nodes[0] as number });
   }
   out.sort((a, b) => b.river.width.length - a.river.width.length || a.head - b.head);
   const rivers = out.map((o) => o.river);
@@ -354,4 +645,9 @@ export function traceRivers(input: RiverInput): RiverResult {
     }
   }
   return { rivers, cells: [...cells].sort((a, b) => a - b) };
+}
+
+/** Direction from a to b. */
+function tangentOf(a: Vec, b: Vec): Vec {
+  return [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
 }

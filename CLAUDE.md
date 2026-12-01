@@ -206,12 +206,16 @@ Every error body has the `ApiError` shape `{ error, code, failedAt?, seq? }`.
   coasts get beaches. Small enclosed water bodies are lakes (`water`). Each tile stores
   `elevation` (sea floor < 0 < land, mountains highest) from its samples, for the globe.
   Rivers (`sim/rivers.ts`) don't follow cells: on a finer internal geodesic lattice (frequency 48,
-  never stored) a priority flood over the continuous surface height gives every land node a
-  downstream neighbor; rain-weighted flow (more rain up high) accumulates, the highest-flow nodes
-  become rivers, extended upstream into their headwaters; small or purely lowland systems are
-  dropped. The trees become smoothed, gently meandering polylines in `map.rivers` (`River`:
-  `path`, `width` growing downstream, `elevation` falling downstream); tributaries end exactly
-  on a point of the river they join, main stems inside a sea or lake cell. Cells a river crosses
+  never stored) a priority flood over the continuous surface height (plus a low-frequency bias so
+  paths curve) gives every land node a downstream neighbor; rain-weighted flow (more rain up high)
+  accumulates, the top ~2% of nodes by flow become rivers, extended upstream into their
+  headwaters. Small systems and those draining only lowlands (unless a wet plain's big river) are
+  dropped, and short, minor or deeply nested tributaries are pruned, so a continent gets a handful
+  of major rivers with a few tributaries. The trees become polylines in `map.rivers` (`River`:
+  `path`, `width` growing downstream, `elevation` falling downstream), warped by one smooth field
+  (large-scale wandering) and given meanders that grow with width (lazy loops downstream, tight
+  wiggles upstream) without crossing each other. Tributaries end exactly on a point of the river
+  they join, main stems at their first point in a sea or lake cell. Cells a river crosses
   get `tile.hasRiver` but keep their land terrain; rivers have no gameplay effect.
   Thresholds are percentiles, so every seed gets a similar mix. The city starts on plains away
   from the poles, with passable neighbors, forest and hills/mountains nearby, and at least 15% of

@@ -127,7 +127,7 @@ describe('createNewGame', () => {
 
       it('are well-formed polylines on the sphere, widening and descending downstream', () => {
         for (const { map } of games) {
-          expect(map.rivers.length).toBeGreaterThan(5);
+          expect(map.rivers.length).toBeGreaterThanOrEqual(3);
           for (const r of map.rivers) {
             const n = r.width.length;
             expect(n).toBeGreaterThanOrEqual(2);
@@ -169,10 +169,14 @@ describe('createNewGame', () => {
       });
 
       it('start in the highlands', () => {
+        // Only the big river of a wet plain may rise in the lowlands.
+        let high = 0;
         for (const { map } of games) {
           const sources = map.rivers.map((r) => r.elevation[0] as number);
-          expect(Math.max(...sources)).toBeGreaterThanOrEqual(PLANETGEN.rivers.minSourceHeight);
+          expect(Math.max(...sources)).toBeGreaterThan(0.08);
+          if (Math.max(...sources) >= PLANETGEN.rivers.minSourceHeight) high++;
         }
+        expect(high / games.length).toBeGreaterThan(0.8);
       });
 
       it('mark exactly the land cells they cross, which stay land', () => {
@@ -204,8 +208,108 @@ describe('createNewGame', () => {
       it('stay compact', () => {
         for (const { map } of games) {
           const points = map.rivers.reduce((a, r) => a + r.width.length, 0);
-          expect(points).toBeLessThan(1500);
-          expect(JSON.stringify(map.rivers).length).toBeLessThan(60_000);
+          expect(points).toBeLessThan(600);
+          expect(JSON.stringify(map.rivers).length).toBeLessThan(25_000);
+        }
+      });
+
+      const lengthOf = (r: River) => {
+        let len = 0;
+        for (let i = 0; i + 1 < r.width.length; i++) len += dist(point(r, i), point(r, i + 1));
+        return len;
+      };
+      const dist = (a: readonly number[], b: readonly number[]) =>
+        Math.hypot(a[0]! - b[0]!, a[1]! - b[1]!, a[2]! - b[2]!);
+
+      it('are a few major systems with some tributaries, not a dense web', () => {
+        let tributaries = 0;
+        for (const { map } of games) {
+          expect(map.rivers.length).toBeLessThanOrEqual(16);
+          const total = map.rivers.reduce((a, r) => a + lengthOf(r), 0);
+          expect(total).toBeGreaterThan(2);
+          expect(total).toBeLessThan(8);
+          // No stubs: every river is at least a couple of cells long.
+          for (const r of map.rivers) expect(lengthOf(r)).toBeGreaterThan(0.05);
+          const points = new Set<string>();
+          for (const r of map.rivers)
+            for (let i = 0; i + 1 < r.width.length; i++) points.add(point(r, i).join(','));
+          tributaries += map.rivers.filter((r) =>
+            points.has(point(r, r.width.length - 1).join(',')),
+          ).length;
+        }
+        expect(tributaries / games.length).toBeGreaterThan(1);
+      });
+
+      it('wander: long rivers are clearly longer than the straight line between their ends', () => {
+        let sum = 0;
+        let count = 0;
+        for (const { map } of games) {
+          for (const r of map.rivers) {
+            const len = lengthOf(r);
+            if (len < 0.15) continue;
+            sum += len / dist(point(r, 0), point(r, r.width.length - 1));
+            count++;
+          }
+        }
+        expect(count).toBeGreaterThan(games.length * 3);
+        expect(sum / count).toBeGreaterThan(1.2);
+      });
+
+      it('never cross each other or themselves', () => {
+        // Segments are short, so test intersections in the tangent plane at the first point.
+        const flat = (p: readonly number[], c: readonly number[], e1: number[], e2: number[]) => {
+          const d = p[0]! * c[0]! + p[1]! * c[1]! + p[2]! * c[2]!;
+          const q = [p[0]! / d, p[1]! / d, p[2]! / d];
+          return [
+            q[0]! * e1[0]! + q[1]! * e1[1]! + q[2]! * e1[2]!,
+            q[0]! * e2[0]! + q[1]! * e2[1]! + q[2]! * e2[2]!,
+          ];
+        };
+        const side = (a: number[], b: number[], c: number[]) =>
+          Math.sign((b[0]! - a[0]!) * (c[1]! - a[1]!) - (b[1]! - a[1]!) * (c[0]! - a[0]!));
+        for (const { map } of games.slice(0, 10)) {
+          const segs: { a: number[]; b: number[]; r: number; i: number }[] = [];
+          map.rivers.forEach((r, ri) => {
+            for (let i = 0; i + 1 < r.width.length; i++)
+              segs.push({ a: point(r, i), b: point(r, i + 1), r: ri, i });
+          });
+          let crossings = 0;
+          for (let u = 0; u < segs.length; u++) {
+            for (let v = u + 1; v < segs.length; v++) {
+              const S = segs[u]!;
+              const T = segs[v]!;
+              if (S.r === T.r && Math.abs(S.i - T.i) < 2) continue;
+              if (dist(S.a, T.a) > 0.1) continue;
+              const shared = [S.a, S.b].some((p) => [T.a, T.b].some((q) => dist(p, q) === 0));
+              if (shared) continue;
+              const c = S.a;
+              const t = Math.abs(c[1]!) < 0.9 ? [0, 1, 0] : [1, 0, 0];
+              const x = [
+                t[1]! * c[2]! - t[2]! * c[1]!,
+                t[2]! * c[0]! - t[0]! * c[2]!,
+                t[0]! * c[1]! - t[1]! * c[0]!,
+              ];
+              const l = Math.hypot(x[0]!, x[1]!, x[2]!);
+              const e1 = x.map((k) => k / l);
+              const e2 = [
+                c[1]! * e1[2]! - c[2]! * e1[1]!,
+                c[2]! * e1[0]! - c[0]! * e1[2]!,
+                c[0]! * e1[1]! - c[1]! * e1[0]!,
+              ];
+              const [p1, p2, p3, p4] = [S.a, S.b, T.a, T.b].map((p) => flat(p, c, e1, e2)) as [
+                number[],
+                number[],
+                number[],
+                number[],
+              ];
+              if (
+                side(p1, p2, p3) * side(p1, p2, p4) < 0 &&
+                side(p3, p4, p1) * side(p3, p4, p2) < 0
+              )
+                crossings++;
+            }
+          }
+          expect(crossings).toBe(0);
         }
       });
     });

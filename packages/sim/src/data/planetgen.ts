@@ -68,22 +68,56 @@ export const PLANETGEN = {
   rivers: {
     /** Frequency of the internal lattice; a multiple of gridFrequency keeps it aligned. */
     latticeFrequency: 48,
+    /**
+     * Drainage runs over the height plus low-frequency noise of this amplitude (height units) and
+     * frequency, so flow paths curve across gentle slopes instead of running straight.
+     */
+    drainNoise: 0.04,
+    drainNoiseFrequency: 4,
     /** Share of land lattice nodes that carry a river (picked by accumulated flow). */
-    share: 0.05,
+    share: 0.017,
     /** Headwaters: rivers extend upstream while the flow stays above this share of the cut-off. */
-    headwaterFlow: 0.35,
+    headwaterFlow: 0.25,
     /** Max lattice steps a river extends upstream as headwater. */
     headwaterSteps: 6,
-    /** River systems with fewer lattice nodes, or a source lower than this height, are dropped. */
-    minNodes: 8,
+    /**
+     * River systems with fewer lattice nodes are dropped, and so are those whose sources all lie
+     * below `minSourceHeight`, unless their discharge is at least `lowlandFlow` times the river
+     * cut-off flow (the big river of a wet plain).
+     */
+    minNodes: 18,
     minSourceHeight: 0.12,
+    lowlandFlow: 4,
+    /**
+     * Tributaries are kept only with at least this many lattice nodes, at least this share of the
+     * flow at their confluence, and at most this many levels below a main stem (1 = only
+     * tributaries of main stems).
+     */
+    minTributaryNodes: 5,
+    tributaryFlow: 0.1,
+    maxTributaryDepth: 2,
     /** Rain grows with height (orographic rain): rain *= 1 + orographic * height. */
     orographic: 2,
     /** Smoothing passes of a [1/4, 1/2, 1/4] filter over the polyline. */
     smoothing: 2,
-    /** Meander amplitude in lattice spacings, and meander noise frequency. */
-    meander: 0.35,
-    meanderFrequency: 9,
+    /** Large-scale wandering: a smooth warp of the course, amplitude in lattice spacings. */
+    warp: 1.6,
+    warpFrequency: 6,
+    /**
+     * Meanders: wavelength in lattice spacings from the smallest to the widest river, amplitude as
+     * a share of the wavelength, its variation along the course (noise), phase-speed jitter and
+     * the frequency of the phase noise (amplitude noise runs at half of it).
+     */
+    meanderWavelength: [4.5, 10],
+    meanderAmplitude: 0.16,
+    meanderVariation: 0.9,
+    meanderJitter: 0.5,
+    meanderNoiseFrequency: 6,
+    /** Polyline points per meander wavelength. */
+    pointsPerWave: 7,
+    /** Meander amplitude limits: times the bend radius, and times the distance to other rivers. */
+    maxBend: 0.45,
+    clearance: 0.35,
   },
   /** Water bodies of at most this many cells are lakes (shallow water), larger ones are seas. */
   maxLakeSize: 6,
