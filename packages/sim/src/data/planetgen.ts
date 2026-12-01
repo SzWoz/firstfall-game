@@ -144,6 +144,63 @@ export const PLANETGEN = {
   /** Water bodies of at most this many cells are lakes (shallow water), larger ones are seas. */
   maxLakeSize: 6,
 
+  /**
+   * Resource features (data/features.ts), placed after the nests (mapgen.ts `placeFeatures`).
+   * Every eligible cell (land on one of the feature's terrains, no nest, not the city start) gets
+   * a score: a per-feature fractal noise sampled at the cell center plus the biases below. The
+   * best-scoring `FeatureDef.density` share of the eligible cells gets the feature, so deposits
+   * form small clusters where the noise peaks and lean towards the biased spots. Features are
+   * placed in `order`; a cell holds at most one.
+   */
+  features: {
+    /** Placement order: earlier features win contested cells. */
+    order: ['oreDeposit', 'geothermalVent', 'crystalField', 'fertileGrove'],
+    /**
+     * Cluster noise frequency (at the base frequency, multiplied by s) and octaves. About 6 gives
+     * blobs of a few cells; higher = smaller, more scattered clusters.
+     */
+    noiseFrequency: 6,
+    noiseOctaves: 2,
+    /**
+     * Score biases (noise units, the noise is roughly [-1, 1]): per terrain, on a river, next to
+     * mountains, next to water. Ore follows the ranges, vents sit around them, crystals prefer
+     * deserts, groves wet forests and river banks.
+     */
+    bias: {
+      oreDeposit: {
+        terrain: { mountains: 0.3, hills: 0.2 },
+        river: 0,
+        nearMountains: 0.15,
+        nearWater: 0,
+      },
+      geothermalVent: {
+        terrain: { hills: 0.15, mountains: 0.1, swamp: 0.1 },
+        river: 0,
+        nearMountains: 0.2,
+        nearWater: 0,
+      },
+      crystalField: {
+        terrain: { sand: 0.35, snow: 0.1 },
+        river: -0.15,
+        nearMountains: 0,
+        nearWater: -0.05,
+      },
+      fertileGrove: {
+        terrain: { forest: 0.2, swamp: 0.1 },
+        river: 0.25,
+        nearMountains: 0,
+        nearWater: 0.05,
+      },
+    },
+    /**
+     * The start area (cells within `startRadius` steps of the city) always holds at least one
+     * feature that boosts a district buildable on its tile. If none landed there, the first of
+     * `startFeatures` that fits is added on the nearest suitable free cell.
+     */
+    startRadius: 3,
+    startFeatures: ['oreDeposit', 'fertileGrove'],
+  },
+
   /** Fraction of all cells that must be reachable over land from the start. */
   minStartReach: 0.15,
   /** The start stays away from the poles: |latitude| below this (unit-sphere y). */
