@@ -1,15 +1,114 @@
 import { BALANCE } from '@firstfall/sim/data/balance';
-import { DISTRICTS } from '@firstfall/sim/data/districts';
+import { DISTRICT_IDS, DISTRICTS } from '@firstfall/sim/data/districts';
+import { FEATURES } from '@firstfall/sim/data/features';
 import { TERRAIN } from '@firstfall/sim/data/terrain';
 import { UNITS } from '@firstfall/sim/data/units';
+import { buildDistrictError } from '@firstfall/sim/commands';
 import { getCity, getMap, playerUnitCap, playerUnitCount } from '@firstfall/sim/queries';
-import type { Resources } from '@firstfall/sim/types';
+import {
+  districtStatBonus,
+  districtYield,
+  tileStatSources,
+  tileStats,
+} from '@firstfall/sim/tileStats';
+import type { DistrictId, GameState, PlanetMap, Resources } from '@firstfall/sim/types';
 import { useGameStore } from '../store/gameStore';
+import { StatBars, StatSources, YieldText } from './tileInfo';
 
 function costText(cost: Partial<Resources>): string {
   return Object.entries(cost)
     .map(([k, v]) => `${v} ${k}`)
     .join(', ');
+}
+
+function DistrictYieldRow({
+  map,
+  cell,
+  district,
+  error,
+}: {
+  map: PlanetMap;
+  cell: number;
+  district: DistrictId;
+  error?: string;
+}) {
+  const def = DISTRICTS[district];
+  return (
+    <li className={error ? 'unavailable' : undefined} title={error ?? `Can be built here`}>
+      <span className="swatch" style={{ background: def.color }} />
+      <span className="yield-name">{def.name}:</span>{' '}
+      <YieldText
+        base={def.income}
+        bonus={districtStatBonus(map, cell, district)}
+        total={districtYield(map, cell, district)}
+      />
+    </li>
+  );
+}
+
+/** Feature, stats, stat breakdown and district yield (actual or potential) of a land tile. */
+function TileYields({
+  game,
+  planetId,
+  map,
+  cell,
+}: {
+  game: GameState;
+  planetId: string;
+  map: PlanetMap;
+  cell: number;
+}) {
+  const tile = map.tiles[cell];
+  if (!tile) return null;
+  const feature = tile.feature ? FEATURES[tile.feature] : undefined;
+  const sources = tileStatSources(map, cell);
+  const potential =
+    !tile.ownerCityId && !tile.district
+      ? DISTRICT_IDS.filter((id) => DISTRICTS[id].allowedTerrain.includes(tile.terrain))
+      : [];
+  return (
+    <>
+      {feature && (
+        <div className="feature-row">
+          <span className="swatch" style={{ background: feature.color }} />
+          <div>
+            <b>{feature.name}</b>
+            <div className="hint">{feature.description}</div>
+          </div>
+        </div>
+      )}
+      {sources.length > 0 && (
+        <>
+          <StatBars stats={tileStats(map, cell)} />
+          <details className="stat-breakdown">
+            <summary>Stat sources</summary>
+            <StatSources sources={sources} />
+          </details>
+        </>
+      )}
+      {tile.district && (
+        <ul className="yield-list">
+          <DistrictYieldRow map={map} cell={cell} district={tile.district} />
+        </ul>
+      )}
+      {potential.length > 0 && (
+        <>
+          <div className="section-label">Potential</div>
+          <ul className="yield-list">
+            {potential.map((id) => (
+              <DistrictYieldRow
+                key={id}
+                map={map}
+                cell={cell}
+                district={id}
+                error={buildDistrictError(game, { planetId, at: cell, district: id })}
+              />
+            ))}
+          </ul>
+        </>
+      )}
+    </>
+  );
 }
 
 export function SelectionPanel() {
@@ -66,6 +165,7 @@ export function SelectionPanel() {
             : TERRAIN[tile.terrain].name}
       </div>
       <div>Terrain: {TERRAIN[tile.terrain].name}</div>
+      <TileYields game={game} planetId={planetId} map={map} cell={tile.cell} />
       {tile.nest && (
         <div>
           Nest integrity {tile.nest.hp}/{BALANCE.nestMaxHp}
