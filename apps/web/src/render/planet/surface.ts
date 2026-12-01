@@ -159,6 +159,11 @@ export function createSurface(map: PlanetMap): PlanetSurface {
   }
   const rings: CellId[][] = [];
   for (let c = 0; c < n; c++) rings.push(cellsInRange(grid, c, 2));
+  /** 1 where a cell's 2-ring holds a cell that paints land (else its texture weights are fixed). */
+  const ringPaintsLand = new Uint8Array(n);
+  for (let c = 0; c < n; c++) {
+    ringPaintsLand[c] = (rings[c] as CellId[]).some((r) => (paintsLand[r] as number) > 0) ? 1 : 0;
+  }
 
   // Noise frequencies stay below what the surface mesh can resolve (no aliasing / blockiness).
   const ridged = makeRidgedNoise(subSeed(seed, 1), { frequency: 13 * k, octaves: 3, gain: 0.5 });
@@ -175,9 +180,11 @@ export function createSurface(map: PlanetMap): PlanetSurface {
   const weights = new Float32Array(SET_COUNT);
   const warpAmp = spacing * 0.45;
 
-  // Ridge and mountain share at the last `baseHeight` call (the color pass reuses them).
+  // Ridge, mountain share and fine noise at the last `baseHeight` call (the color pass reuses
+  // them). `lastFine` is NaN when that call did not need the fine noise.
   let lastRidge = 0;
   let lastMountain = 0;
+  let lastFine = NaN;
 
   /** Uncarved ground height (world units) at a unit direction whose nearest cell is `near`. */
   function baseHeight(x: number, y: number, z: number, near: CellId): number {
@@ -208,12 +215,18 @@ export function createSurface(map: PlanetMap): PlanetSurface {
     fl /= wsum;
 
     // Visual detail: sharp ridges and peaks in ranges, rolling bumps on hills, gentle ground.
-    const ridge = ridged(x, y, z);
+    // Noise is only evaluated where its weight is non-zero (the result is the same; this is the
+    // hot path of the globe build).
+    const ridge = m > 0 ? ridged(x, y, z) : 0;
     const landish = Math.min(1, Math.max(0, h / (0.06 * LAND_SCALE) + 0.5));
-    h += m * LAND_SCALE * (0.75 * ridge - 0.22) * (0.5 + 0.5 * m);
-    h += hl * LAND_SCALE * 0.07 * bumps(x, y, z);
-    h += LAND_SCALE * (0.035 * ground(x, y, z) * (1 - 0.6 * fl) + 0.008 * fine(x, y, z)) * landish;
-    h += (1 - landish) * SEA_SCALE * 0.04 * ground(x, y, z);
+    if (m > 0) h += m * LAND_SCALE * (0.75 * ridge - 0.22) * (0.5 + 0.5 * m);
+    if (hl > 0) h += hl * LAND_SCALE * 0.07 * bumps(x, y, z);
+    const g = ground(x, y, z);
+    if (landish > 0) {
+      lastFine = fine(x, y, z);
+      h += LAND_SCALE * (0.035 * g * (1 - 0.6 * fl) + 0.008 * lastFine) * landish;
+    } else lastFine = NaN;
+    if (landish < 1) h += (1 - landish) * SEA_SCALE * 0.04 * g;
     lastRidge = ridge;
     lastMountain = m;
     return h;
@@ -254,53 +267,60 @@ export function createSurface(map: PlanetMap): PlanetSurface {
       weights,
     };
     if (!withColor) return out;
+    const fineHere = lastFine;
 
-    // Color: narrower kernel over domain-warped coordinates, so biome borders are organic.
-    const wx = x + warpAmp * warpA(x, y, z);
-    const wy = y + warpAmp * warpB(x, y, z);
-    const wz = z + warpAmp * warpC(x, y, z);
     const col = new Color(0, 0, 0);
     weights.fill(0);
-    let csum = 0;
-    for (const c of ring) {
-      const dx = wx - (grid.centers[3 * c] as number);
-      const dy = wy - (grid.centers[3 * c + 1] as number);
-      const dz = wz - (grid.centers[3 * c + 2] as number);
-      const d2 = dx * dx + dy * dy + dz * dz;
-      if (d2 >= colorR2) continue;
-      const k = 1 - d2 / colorR2;
-      const w = k * k * k * (paintsLand[c] as number);
-      csum += w;
-      col.r += w * (colors[c] as Color).r;
-      col.g += w * (colors[c] as Color).g;
-      col.b += w * (colors[c] as Color).b;
+    if (h >= 0) {
+      // Color: narrower kernel over domain-warped coordinates, so biome borders are organic.
+      // (Under water the seabed color below replaces it.)
+      const wx = x + warpAmp * warpA(x, y, z);
+      const wy = y + warpAmp * warpB(x, y, z);
+      const wz = z + warpAmp * warpC(x, y, z);
+      let csum = 0;
+      for (const c of ring) {
+        const dx = wx - (grid.centers[3 * c] as number);
+        const dy = wy - (grid.centers[3 * c + 1] as number);
+        const dz = wz - (grid.centers[3 * c + 2] as number);
+        const d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 >= colorR2) continue;
+        const k = 1 - d2 / colorR2;
+        const w = k * k * k * (paintsLand[c] as number);
+        csum += w;
+        col.r += w * (colors[c] as Color).r;
+        col.g += w * (colors[c] as Color).g;
+        col.b += w * (colors[c] as Color).b;
+      }
+      if (csum > 1e-9) col.multiplyScalar(1 / csum);
+      else col.copy(BEACH);
     }
     // Texture weights: same kernel, but over a stronger warp, so single cells don't show their
-    // polygon outline in the ground texture.
-    const tx =
-      x + 1.5 * warpAmp * warpA(x * 0.6, y * 0.6, z * 0.6) + 0.5 * warpAmp * warpB(z, x, y);
-    const ty =
-      y + 1.5 * warpAmp * warpB(x * 0.6, y * 0.6, z * 0.6) + 0.5 * warpAmp * warpC(z, x, y);
-    const tz =
-      z + 1.5 * warpAmp * warpC(x * 0.6, y * 0.6, z * 0.6) + 0.5 * warpAmp * warpA(z, x, y);
+    // polygon outline in the ground texture. Out at sea no cell around paints land: every
+    // weight is 0 and the fallback (sand) applies, so the warp noise is skipped.
     let tsum = 0;
-    for (const c of ring) {
-      const dx = tx - (grid.centers[3 * c] as number);
-      const dy = ty - (grid.centers[3 * c + 1] as number);
-      const dz = tz - (grid.centers[3 * c + 2] as number);
-      const d2 = dx * dx + dy * dy + dz * dz;
-      if (d2 >= colorR2) continue;
-      const k = 1 - d2 / colorR2;
-      const w = k * k * k * (paintsLand[c] as number);
-      if (w <= 0) continue;
-      tsum += w;
-      for (let i = 0; i < SET_COUNT; i++)
-        weights[i] = (weights[i] as number) + w * (setWeights[c * SET_COUNT + i] as number);
+    if (ringPaintsLand[near]) {
+      const tx =
+        x + 1.5 * warpAmp * warpA(x * 0.6, y * 0.6, z * 0.6) + 0.5 * warpAmp * warpB(z, x, y);
+      const ty =
+        y + 1.5 * warpAmp * warpB(x * 0.6, y * 0.6, z * 0.6) + 0.5 * warpAmp * warpC(z, x, y);
+      const tz =
+        z + 1.5 * warpAmp * warpC(x * 0.6, y * 0.6, z * 0.6) + 0.5 * warpAmp * warpA(z, x, y);
+      for (const c of ring) {
+        const dx = tx - (grid.centers[3 * c] as number);
+        const dy = ty - (grid.centers[3 * c + 1] as number);
+        const dz = tz - (grid.centers[3 * c + 2] as number);
+        const d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 >= colorR2) continue;
+        const k = 1 - d2 / colorR2;
+        const w = k * k * k * (paintsLand[c] as number);
+        if (w <= 0) continue;
+        tsum += w;
+        for (let i = 0; i < SET_COUNT; i++)
+          weights[i] = (weights[i] as number) + w * (setWeights[c * SET_COUNT + i] as number);
+      }
     }
     if (tsum > 1e-9) for (let i = 0; i < SET_COUNT; i++) weights[i] = (weights[i] as number) / tsum;
     else weights[SAND_SET] = 1;
-    if (csum > 1e-9) col.multiplyScalar(1 / csum);
-    else col.copy(BEACH);
 
     if (h < 0) {
       // Sea floor: pale near the coast (shows through the water as turquoise), dark in the deep.
@@ -321,7 +341,8 @@ export function createSurface(map: PlanetMap): PlanetSurface {
         blendWeights(weights, SAND_SET, beach);
       }
       // Natural variation.
-      const v = 1 + 0.14 * tint(x, y, z) + 0.05 * fine(x, y, z);
+      const v =
+        1 + 0.14 * tint(x, y, z) + 0.05 * (Number.isNaN(fineHere) ? fine(x, y, z) : fineHere);
       col.multiplyScalar(v);
     }
     out.color = col;

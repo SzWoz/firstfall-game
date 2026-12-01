@@ -179,12 +179,12 @@ export function createTerrainMaterial(
         float ffRel = ffH / uLandScale;
         float ffLat = abs(ffDir.y);
         float ffSlope = 1.0 - dot(normalize(vObjNormal), ffDir);
-        float ffN1 = ffFbm(vObjPos * 1.3);
-        float ffN2 = ffFbm(vObjPos * 6.0);
-        float ffN3 = ffNoise(vObjPos * 28.0);
         vec3 ffCol = diffuseColor.rgb;
         vec3 ffObjN = normalize(vObjNormal);
+        // The sea floor below this keeps its vertex color: no textures or noise there.
         if (ffH > -0.05) {
+          float ffN1 = ffFbm(vObjPos * 1.3);
+          float ffN2 = ffFbm(vObjPos * 6.0);
           float ffW[${SET_COUNT}] = float[${SET_COUNT}](
             vSplatA.x, vSplatA.y, vSplatA.z, vSplatA.w, vSplatB.x, vSplatB.y, vSplatB.z, vSplatB.w);
           float ffLand = step(0.0, ffH);
@@ -205,9 +205,12 @@ export function createTerrainMaterial(
             if (i == ${ROCK_SET}) w += rockMask;
             w *= 1.0 - snowMask;
             if (i == ${SNOW_SET}) w += snowMask;
-            vec3 q = vObjPos + float(i) * 11.3;
-            w *= 0.35 + 0.9 * ffFbm(q * 0.9) + 0.25 * ffNoise(q * 4.0);
-            w = w * w;
+            // Most pixels see one or two sets: skip the noise for the rest (their weight is 0).
+            if (w > 0.0) {
+              vec3 q = vObjPos + float(i) * 11.3;
+              w *= 0.35 + 0.9 * ffFbm(q * 0.9) + 0.25 * ffNoise(q * 4.0);
+              w = w * w;
+            }
             ffW[i] = w;
             total += w;
           }

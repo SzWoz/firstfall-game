@@ -1,6 +1,16 @@
 import { OrbitControls, Stars } from '@react-three/drei';
 import { useFrame } from '@react-three/fiber';
-import { Suspense, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
+import {
+  Suspense,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentRef,
+  type RefObject,
+} from 'react';
 import { PerspectiveCamera, Vector3, type DirectionalLight } from 'three';
 import { DISTRICTS } from '@firstfall/sim/data/districts';
 import { buildDistrictError } from '@firstfall/sim/commands';
@@ -9,11 +19,17 @@ import { reachableTiles } from '@firstfall/sim/movement';
 import { getTerritory, neighborsOf, unitAt, unitsOnPlanet } from '@firstfall/sim/queries';
 import type { PlanetMap } from '@firstfall/sim/types';
 import { useGameStore } from '../store/gameStore';
+import { AdaptiveResolution } from './AdaptiveResolution';
 import { CellOverlay } from './planet/CellOverlay';
 import { cellAnchor } from './planet/geometry';
 import { Globe } from './planet/Globe';
 import { modelScale, structureHeight } from './planet/placement';
-import { BASE_PLANET_RADIUS, createSurface, planetRadius } from './planet/surface';
+import {
+  BASE_PLANET_RADIUS,
+  createSurface,
+  planetRadius,
+  type PlanetSurface,
+} from './planet/surface';
 import { Structures } from './Structures';
 import { UnitMesh } from './UnitMesh';
 
@@ -40,6 +56,47 @@ function surfaceSignature(map: PlanetMap): string {
 }
 
 /** Closest zoom: this high above sea level (world units, same on every planet). */
+/**
+ * Surfaces of the last few planets shown, by signature: coming back from the system view (a new
+ * Canvas) reuses the surface, and with it the globe geometries cached per surface in Globe.
+ */
+const surfaceCache = new Map<string, PlanetSurface>();
+const SURFACE_CACHE_SIZE = 3;
+
+function cachedSurface(map: PlanetMap, signature: string): PlanetSurface {
+  let surface = surfaceCache.get(signature);
+  if (surface) surfaceCache.delete(signature);
+  else surface = createSurface(map);
+  surfaceCache.set(signature, surface);
+  while (surfaceCache.size > SURFACE_CACHE_SIZE) {
+    const oldest = surfaceCache.keys().next().value;
+    if (oldest === undefined) break;
+    surfaceCache.delete(oldest);
+  }
+  return surface;
+}
+
+/** The ring under the pointer; `sinkRef` receives hover changes from the globe. */
+function HoverRing({
+  surface,
+  sinkRef,
+}: {
+  surface: PlanetSurface;
+  sinkRef: RefObject<(cell: CellId | null) => void>;
+}) {
+  const [hover, setHover] = useState<CellId | null>(null);
+  useLayoutEffect(() => {
+    sinkRef.current = setHover;
+    return () => {
+      sinkRef.current = () => {};
+    };
+  }, [sinkRef]);
+  if (hover === null) return null;
+  return (
+    <CellOverlay surface={surface} cells={[hover]} color="#ffffff" opacity={0.5} ring order={4} />
+  );
+}
+
 const MIN_HEIGHT = 3;
 /** Initial height above sea level (world units). */
 const START_HEIGHT = BASE_PLANET_RADIUS * 1.1;
@@ -139,12 +196,14 @@ export function PlanetView() {
   const selection = useGameStore((s) => s.selection);
   const buildMode = useGameStore((s) => s.buildMode);
   const clickTile = useGameStore((s) => s.clickTile);
-  const [hover, setHover] = useState<CellId | null>(null);
+  // Hover lives in HoverRing, so moving the pointer re-renders only that ring.
+  const hoverSink = useRef<(cell: CellId | null) => void>(() => {});
+  const onCellHover = useCallback((cell: CellId | null) => hoverSink.current(cell), []);
 
   const map = game?.system.planets.find((p) => p.id === planetId)?.map;
   const signature = useMemo(() => (map ? surfaceSignature(map) : ''), [map]);
   const surface = useMemo(
-    () => (map ? createSurface(map) : undefined),
+    () => (map ? cachedSurface(map, signature) : undefined),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- rebuild only when the ground changes
     [signature],
   );
@@ -190,6 +249,7 @@ export function PlanetView() {
 
   return (
     <>
+      <AdaptiveResolution />
       <color attach="background" args={['#02040a']} />
       <Stars radius={400} depth={80} count={6000} factor={6} saturation={0.2} fade speed={0.3} />
       <ambientLight intensity={0.08} />
@@ -197,7 +257,7 @@ export function PlanetView() {
       <CameraRig focus={focusCity?.pos} />
 
       <Suspense fallback={null}>
-        <Globe surface={surface} onCellClick={clickTile} onCellHover={setHover} />
+        <Globe surface={surface} onCellClick={clickTile} onCellHover={onCellHover} />
       </Suspense>
       <Structures
         surface={surface}
@@ -241,16 +301,7 @@ export function PlanetView() {
           order={3}
         />
       )}
-      {hover !== null && (
-        <CellOverlay
-          surface={surface}
-          cells={[hover]}
-          color="#ffffff"
-          opacity={0.5}
-          ring
-          order={4}
-        />
-      )}
+      <HoverRing surface={surface} sinkRef={hoverSink} />
 
       {unitsOnPlanet(game, planetId).map((u) => (
         <UnitMesh

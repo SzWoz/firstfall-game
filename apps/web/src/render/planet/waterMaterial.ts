@@ -171,21 +171,24 @@ const OCEAN_WAVES_GLSL = /* glsl */ `
     float kept = 0.0;
     float maxH = 0.0;
     for (int i = 0; i < ${WAVE_COUNT}; i++) {
-      float k = 6.2831853 / len;
-      float w = sqrt(0.45 * k) * uWaveSpeed;
-      float a = slope / k;
       float fade = 1.0 - smoothstep(0.08, 0.3, footprint / len);
-      // Each wave train comes and goes in patches a few wavelengths wide: breaks up the lattice
-      // that a plain sum of sines shows in the sun glint.
-      fade *= 0.25 + 1.2 * wwNoise(p * (0.45 / len) + float(i) * 7.31);
-      vec3 d = normalize(d0 + 0.85 * r);
-      float x = k * dot(d, p) - w * uTime + float(i) * 1.93;
-      float e = exp(sin(x) - 1.0);
-      h += a * fade * e;
-      grad += (a * fade * e * cos(x) * k) * d;
-      maxH += a * fade;
+      // Waves shorter than a few pixels are faded out completely: skip their work.
+      if (fade > 0.0) {
+        float k = 6.2831853 / len;
+        float w = sqrt(0.45 * k) * uWaveSpeed;
+        float a = slope / k;
+        // Each wave train comes and goes in patches a few wavelengths wide: breaks up the
+        // lattice that a plain sum of sines shows in the sun glint.
+        fade *= 0.25 + 1.2 * wwNoise(p * (0.45 / len) + float(i) * 7.31);
+        vec3 d = normalize(d0 + 0.85 * r);
+        float x = k * dot(d, p) - w * uTime + float(i) * 1.93;
+        float e = exp(sin(x) - 1.0);
+        h += a * fade * e;
+        grad += (a * fade * e * cos(x) * k) * d;
+        maxH += a * fade;
+        kept += slope * fade;
+      }
       total += slope;
-      kept += slope * fade;
       r = rot * r;
       len *= ${WAVE_SHRINK};
       slope *= 0.93;
@@ -331,16 +334,23 @@ export function createOceanMaterial(): WaterMaterial {
         wBody *= mix(1.0, 0.8 + 0.45 * wCrest, (1.0 - wLod) * wCalm);
         float wAlpha = mix(uShallowAlpha, uDeepAlpha, wThick);
 
-        // Shoreline foam: a ragged band at the waterline plus surf lines rolling in.
-        float wFoamN = wwFbm(vObjPos * 2.6 + vec3(0.0, uTime * 0.05, uTime * 0.04));
-        float wFoamFine = mix(0.5, wwFbm(vObjPos * 11.0 - vec3(uTime * 0.12, 0.0, uTime * 0.08)),
-          1.0 - smoothstep(0.02, 0.08, wFoot));
+        // Shoreline foam: a ragged band at the waterline plus surf lines rolling in. Both end
+        // two foam depths out (wShore needs wRel < 1.1, wSurf wRel < 2), so open water and
+        // land skip the foam noise.
         float wRel = wDepth / uFoamDepth;
-        float wShore = 1.0 - smoothstep(0.0, 0.7, wRel + 0.8 * (wFoamN - 0.5));
-        float wSurf = smoothstep(0.75, 0.98, sin(wRel * 2.0 - uTime * 1.1 + wFoamN * 5.0))
-          * smoothstep(0.3, 0.9, wRel) * (1.0 - smoothstep(0.9, 2.0, wRel));
-        float wFoam = clamp(wShore + 0.3 * wSurf, 0.0, 1.0);
-        wFoam *= smoothstep(0.35, 0.7, wFoamFine + 0.12 * wShore);
+        float wFoam = 0.0;
+        if (wRel < 2.0 && vSeaDepth >= 0.0) {
+          float wFoamN = wwFbm(vObjPos * 2.6 + vec3(0.0, uTime * 0.05, uTime * 0.04));
+          float wFineMix = 1.0 - smoothstep(0.02, 0.08, wFoot);
+          float wFoamFine = wFineMix > 0.0
+            ? mix(0.5, wwFbm(vObjPos * 11.0 - vec3(uTime * 0.12, 0.0, uTime * 0.08)), wFineMix)
+            : 0.5;
+          float wShore = 1.0 - smoothstep(0.0, 0.7, wRel + 0.8 * (wFoamN - 0.5));
+          float wSurf = smoothstep(0.75, 0.98, sin(wRel * 2.0 - uTime * 1.1 + wFoamN * 5.0))
+            * smoothstep(0.3, 0.9, wRel) * (1.0 - smoothstep(0.9, 2.0, wRel));
+          wFoam = clamp(wShore + 0.3 * wSurf, 0.0, 1.0);
+          wFoam *= smoothstep(0.35, 0.7, wFoamFine + 0.12 * wShore);
+        }
         // Faint whitecaps on the crests of rough seas.
         wFoam = max(wFoam, 0.35 * smoothstep(0.82, 1.0, wCrest) * smoothstep(0.95, 1.25, wWindy)
           * (1.0 - wLod));
