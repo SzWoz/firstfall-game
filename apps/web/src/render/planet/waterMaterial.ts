@@ -377,7 +377,7 @@ const RIVER = {
   /** Ripple pattern density, features per world unit (isotropic in world space). */
   scale: 7.0,
   /** Bump strength of the flowing ripples (subtle). */
-  ripple: 0.0035,
+  ripple: 0.002,
   /** Opacity of the water body. */
   alpha: 0.9,
   /** Water edge at this |2 uv.x - 1| (the ribbon overhangs the water a little). */
@@ -395,7 +395,9 @@ const RIVER = {
   deepColor: '#142d2b',
   bankColor: '#3b4a3a',
   /** Sky reflection strength (rivers reflect less sky than the open sea: banks, trees). */
-  sky: 0.75,
+  sky: 0.5,
+  /** Sun glint strength (a full-strength glint turns whole reaches white). */
+  glint: 0.1,
 };
 
 /**
@@ -445,6 +447,7 @@ export function createRiverWaterMaterial(): WaterMaterial {
     uBiasBase: { value: RIVER.biasBase },
     uBiasPerDistance: { value: RIVER.biasPerDistance },
     uSky: { value: RIVER.sky },
+    uGlint: { value: RIVER.glint },
     uDeepColor: color(RIVER.deepColor),
     uBankColor: color(RIVER.bankColor),
     uScatterColor: color(OCEAN.scatterColor),
@@ -513,6 +516,7 @@ export function createRiverWaterMaterial(): WaterMaterial {
         uniform float uEdgeSoft;
         uniform float uEdgeNoise;
         uniform float uSky;
+        uniform float uGlint;
         uniform vec3 uDeepColor;
         uniform vec3 uBankColor;
         varying vec2 vRiverUv;
@@ -564,7 +568,7 @@ export function createRiverWaterMaterial(): WaterMaterial {
         float wAlpha = uRiverAlpha * wBody * mix(1.0, 0.88, wSilt);
         float wThick = 1.0 - wSilt;
         float wCrest = 0.0;
-        roughnessFactor = mix(0.1, 0.22, 1.0 - wDetail);`,
+        roughnessFactor = mix(0.3, 0.4, 1.0 - wDetail);`,
       )
       .replace(
         '#include <opaque_fragment>',
@@ -575,7 +579,7 @@ export function createRiverWaterMaterial(): WaterMaterial {
           wFres *= uSky;
           float wA = mix(wAlpha, wBody, wFres);
           vec3 wCol = totalDiffuse * wAlpha * (1.0 - wFres)
-            + (totalSpecular + wExtra) * wBody + totalEmissiveRadiance;
+            + (totalSpecular * uGlint + wExtra) * wBody + totalEmissiveRadiance;
           float wKeep = (1.0 - clamp(vRiverFade, 0.0, 1.0)) * vRiverCover;
           gl_FragColor = vec4(wCol, wA) * wKeep;
         }`,
