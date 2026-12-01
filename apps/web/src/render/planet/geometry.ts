@@ -10,6 +10,12 @@ import {
 import { SET_COUNT, type PlanetSurface } from './surface';
 
 /**
+ * Ground height (relative to sea level) at every surface-mesh vertex, recorded by
+ * `buildGlobeGeometry` so `buildOceanGeometry` doesn't sample the surface a second time.
+ */
+const meshHeights = new WeakMap<PlanetSurface, Float32Array>();
+
+/**
  * The displaced ground mesh (sea floor included; the ocean is a separate sphere), with vertex
  * colors, ground texture-set weights (`splatA` = sets 0-3, `splatB` = sets 4-7) and river
  * wetness (`wet`, 0..1, darkens banks and beds).
@@ -21,6 +27,7 @@ export function buildGlobeGeometry(surface: PlanetSurface): BufferGeometry {
   const colors = new Float32Array(3 * count);
   const splat = [new Float32Array(4 * count), new Float32Array(4 * count)] as const;
   const wet = new Float32Array(count);
+  const heights = new Float32Array(count);
   let hint: CellId = 0;
   for (let i = 0; i < count; i++) {
     const x = mesh.centers[3 * i] as number;
@@ -28,6 +35,7 @@ export function buildGlobeGeometry(surface: PlanetSurface): BufferGeometry {
     const z = mesh.centers[3 * i + 2] as number;
     const s = surface.sample(x, y, z, hint);
     hint = surface.cellAt(x, y, z, hint);
+    heights[i] = s.height;
     positions[3 * i] = x * s.radius;
     positions[3 * i + 1] = y * s.radius;
     positions[3 * i + 2] = z * s.radius;
@@ -48,6 +56,7 @@ export function buildGlobeGeometry(surface: PlanetSurface): BufferGeometry {
   geo.setIndex(new BufferAttribute(new Uint32Array(mesh.triangles), 1));
   geo.computeVertexNormals();
   geo.computeBoundingSphere();
+  meshHeights.set(surface, heights);
   return geo;
 }
 
@@ -63,13 +72,17 @@ export function buildOceanGeometry(surface: PlanetSurface): BufferGeometry {
   const positions = new Float32Array(3 * count);
   const depth = new Float32Array(count);
   const R = surface.radius;
+  const heights = meshHeights.get(surface);
   let hint: CellId = 0;
   for (let i = 0; i < count; i++) {
     const x = mesh.centers[3 * i] as number;
     const y = mesh.centers[3 * i + 1] as number;
     const z = mesh.centers[3 * i + 2] as number;
-    depth[i] = -surface.sample(x, y, z, hint, false).height;
-    hint = surface.cellAt(x, y, z, hint);
+    if (heights) depth[i] = -(heights[i] as number);
+    else {
+      depth[i] = -surface.sample(x, y, z, hint, false).height;
+      hint = surface.cellAt(x, y, z, hint);
+    }
     positions[3 * i] = x * R;
     positions[3 * i + 1] = y * R;
     positions[3 * i + 2] = z * R;

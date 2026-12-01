@@ -1,6 +1,13 @@
 import { useFrame, type ThreeEvent } from '@react-three/fiber';
 import { useEffect, useMemo, useRef } from 'react';
-import { AdditiveBlending, BackSide, ShaderMaterial, type LineBasicMaterial } from 'three';
+import {
+  AdditiveBlending,
+  BackSide,
+  ShaderMaterial,
+  type BufferGeometry,
+  type LineBasicMaterial,
+  type Mesh,
+} from 'three';
 import type { CellId } from '@firstfall/sim/grid';
 import { CLICK_DRAG_TOLERANCE } from '../input';
 import {
@@ -9,6 +16,7 @@ import {
   buildOceanGeometry,
   buildRiverGeometry,
 } from './geometry';
+import { maxVertexRadius, surfaceRaycast } from './pick';
 import { useGroundTextures } from '../terrain/textureArrays';
 import { createTerrainMaterial } from './terrainMaterial';
 import {
@@ -18,6 +26,38 @@ import {
   setWaterTime,
 } from './waterMaterial';
 import { BASE_PLANET_RADIUS, type PlanetSurface } from './surface';
+
+interface GlobeGeometries {
+  ground: BufferGeometry;
+  ocean: BufferGeometry;
+  rivers: BufferGeometry;
+  lines: BufferGeometry;
+  raycast: Mesh['raycast'];
+}
+
+/**
+ * The globe's geometries, built once per surface (a second or more on big planets) and kept
+ * while the surface lives, so switching views and back doesn't rebuild them.
+ */
+const geometryCache = new WeakMap<PlanetSurface, GlobeGeometries>();
+
+function globeGeometries(surface: PlanetSurface): GlobeGeometries {
+  let g = geometryCache.get(surface);
+  if (!g) {
+    const ground = buildGlobeGeometry(surface);
+    const maxRadius = maxVertexRadius(ground.getAttribute('position').array) + 0.05;
+    g = {
+      ground,
+      // After the ground: reuses its sampled heights.
+      ocean: buildOceanGeometry(surface),
+      rivers: buildRiverGeometry(surface),
+      lines: buildGridLines(surface),
+      raycast: surfaceRaycast(surface, maxRadius),
+    };
+    geometryCache.set(surface, g);
+  }
+  return g;
+}
 
 interface Props {
   surface: PlanetSurface;
@@ -51,10 +91,7 @@ const ATMOSPHERE_FRAGMENT = /* glsl */ `
  * the ground textures load.
  */
 export function Globe({ surface, onCellClick, onCellHover }: Props) {
-  const ground = useMemo(() => buildGlobeGeometry(surface), [surface]);
-  const rivers = useMemo(() => buildRiverGeometry(surface), [surface]);
-  const lines = useMemo(() => buildGridLines(surface), [surface]);
-  const ocean = useMemo(() => buildOceanGeometry(surface), [surface]);
+  const { ground, rivers, lines, ocean, raycast } = globeGeometries(surface);
   const water = useMemo(() => createOceanMaterial(), []);
   useEffect(() => () => water.dispose(), [water]);
   const riverWater = useMemo(() => createRiverWaterMaterial(), []);
@@ -75,6 +112,7 @@ export function Globe({ surface, onCellClick, onCellHover }: Props) {
       }),
     [],
   );
+  // Frees the GPU buffers; the cached geometries upload again if the globe is shown again.
   useEffect(
     () => () => {
       ground.dispose();
@@ -117,9 +155,10 @@ export function Globe({ surface, onCellClick, onCellHover }: Props) {
 
   return (
     <group>
-      <mesh geometry={ground} material={terrain} {...handlers} />
+      {/* Picking marches the ray against the surface (pick.ts), which includes the sea. */}
+      <mesh geometry={ground} material={terrain} raycast={raycast} {...handlers} />
       {/* Animated water at sea level; the sea floor shows through the shallows. */}
-      <mesh geometry={ocean} material={water} {...handlers} />
+      <mesh geometry={ocean} material={water} raycast={() => null} />
       {/*
         Rivers lie in their shallow valleys. Drawn before the (transparent) ocean, so where a
         river runs out to sea the ocean blends over it; grid lines and overlays draw on top.
