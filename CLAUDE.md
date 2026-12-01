@@ -102,8 +102,10 @@ In dev builds, the web store is exposed as `window.__firstfall` (`getState()`, `
     - `SystemView`: the 3D solar system (sun and clickable planets on orbits). Orbit position =
       `orbitPhase + orbitSpeed * turn`, plus a visual-only drift.
     - `PlanetView`: one planet as a continuous, displaced, vertex-colored globe (plus ocean,
-      rivers, atmosphere) with the cell grid, territory and highlights draped over it. Orbit camera
-      around the globe; it tilts towards the horizon when zoomed in. Clicks raycast the globe and
+      rivers, atmosphere) with the cell grid, territory and highlights draped over it. Custom camera
+      rig (`render/planet/cameraController.ts`, no OrbitControls): left drag pans the globe under
+      the cursor, right drag turns the heading and tilt around the focus, the wheel zooms (no
+      automatic tilt); a quaternion frame at the focus, so no pole or up-vector flips. Clicks raycast the globe and
       map the hit direction to a cell. Only planets with `playable: true` have a `map`.
       The globe radius is `planetRadius(map)` (20 world units at frequency 16, growing linearly
       with the frequency, so hexes keep their on-screen size) and the ground mesh has
@@ -163,7 +165,7 @@ apps/web/src/
                    splined from map.rivers; carves beds and valleys into the surface), geometry.ts
                    (globe, ocean, river ribbons, grid lines, cell overlays, anchors),
                    terrainMaterial.ts (shader detail), waterMaterial.ts (ocean + river water),
-                   Globe.tsx, CellOverlay.tsx, placement.ts
+                   Globe.tsx, CellOverlay.tsx, placement.ts, cameraController.ts (planet camera)
   render/terrain/  looks.ts (ground texture sets and variants), textureArrays.ts (packs the photos
                    into two texture arrays for the triplanar splat)
   ui/              MainMenu (auth, game list, guest), TopBar/ResourceBar, SelectionPanel, DistrictPicker, LogPanel, HUD
