@@ -1,9 +1,10 @@
-import { OrbitControls, Stars } from '@react-three/drei';
+import { OrbitControls, PerspectiveCamera, Stars } from '@react-three/drei';
 import { useFrame } from '@react-three/fiber';
 import { useRef, useState } from 'react';
 import type { Group } from 'three';
 import type { Planet } from '@firstfall/sim/types';
 import { useGameStore } from '../store/gameStore';
+import { ShaderWarmup } from './ShaderWarmup';
 import { TextSprite } from './TextSprite';
 
 /** Visual-only drift so the system feels alive between turns. Positions are anchored to the turn. */
@@ -72,6 +73,8 @@ export function SystemView() {
   if (!game) return null;
   return (
     <>
+      <PerspectiveCamera makeDefault position={[0, 32, 38]} fov={50} />
+      <ShaderWarmup view="system" />
       <color attach="background" args={['#02030a']} />
       <Stars radius={150} depth={60} count={3000} factor={4} fade />
       <ambientLight intensity={0.15} />

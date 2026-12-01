@@ -3,7 +3,7 @@
  * the globe shader can blend any of them with just two samplers.
  */
 import { useLoader } from '@react-three/fiber';
-import { useEffect, useMemo } from 'react';
+import { useMemo } from 'react';
 import {
   DataArrayTexture,
   ImageLoader,
@@ -72,13 +72,7 @@ export function useGroundTextures(): GroundTextures {
     packedCache.set(images[0] as HTMLImageElement, packed);
     return packed;
   }, [images]);
-  // Frees the GPU copies; the arrays keep their data and upload again when used again.
-  useEffect(
-    () => () => {
-      arrays.color.dispose();
-      arrays.normal.dispose();
-    },
-    [arrays],
-  );
+  // Never disposed: they stay on the GPU while the canvas lives, so the globe shows again
+  // without re-uploading them (and the canvas's context takes them along when it goes).
   return arrays;
 }

@@ -1,4 +1,4 @@
-import { Stars } from '@react-three/drei';
+import { PerspectiveCamera as DefaultCamera, Stars } from '@react-three/drei';
 import { useFrame, useThree } from '@react-three/fiber';
 import {
   Suspense,
@@ -22,7 +22,7 @@ import { AdaptiveResolution } from './AdaptiveResolution';
 import { GlobeCameraController } from './planet/cameraController';
 import { CellOverlay } from './planet/CellOverlay';
 import { cellAnchor } from './planet/geometry';
-import { Globe } from './planet/Globe';
+import { Globe, releaseGlobe } from './planet/Globe';
 import { modelScale, structureHeight } from './planet/placement';
 import {
   BASE_PLANET_RADIUS,
@@ -30,6 +30,7 @@ import {
   planetRadius,
   type PlanetSurface,
 } from './planet/surface';
+import { ShaderWarmup } from './ShaderWarmup';
 import { Structures } from './Structures';
 import { UnitMesh } from './UnitMesh';
 
@@ -70,7 +71,9 @@ function cachedSurface(map: PlanetMap, signature: string): PlanetSurface {
   while (surfaceCache.size > SURFACE_CACHE_SIZE) {
     const oldest = surfaceCache.keys().next().value;
     if (oldest === undefined) break;
+    const dropped = surfaceCache.get(oldest);
     surfaceCache.delete(oldest);
+    if (dropped) releaseGlobe(dropped);
   }
   return surface;
 }
@@ -200,6 +203,8 @@ export function PlanetView() {
   return (
     <>
       <AdaptiveResolution />
+      <ShaderWarmup view="planet" />
+      <DefaultCamera makeDefault position={[0, 0, 42]} fov={45} near={0.1} far={2000} />
       <color attach="background" args={['#02040a']} />
       <Stars radius={400} depth={80} count={6000} factor={6} saturation={0.2} fade speed={0.3} />
       <ambientLight intensity={0.08} />
