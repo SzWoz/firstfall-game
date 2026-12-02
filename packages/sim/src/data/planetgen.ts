@@ -145,6 +145,12 @@ export const PLANETGEN = {
   maxLakeSize: 6,
 
   /**
+   * Weights of nest levels 1, 2, 3 at map generation (data/fauna.ts). The nest closest to the
+   * start city is always level 1.
+   */
+  nestLevelWeights: [80, 15, 5],
+
+  /**
    * Resource features (data/features.ts), placed after the nests (mapgen.ts `placeFeatures`).
    * Every eligible cell (land on one of the feature's terrains, no nest, not the city start) gets
    * a score: a per-feature fractal noise sampled at the cell center plus the biases below. The

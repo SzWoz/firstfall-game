@@ -5,11 +5,14 @@ import { RESOURCE_IDS, emptyResources } from './data/resources';
 import { DISTRICTS, maxDistrictLevel } from './data/districts';
 import { UPGRADES } from './data/upgrades';
 import { TERRAIN } from './data/terrain';
+import { nestLevelDef } from './data/fauna';
 import { cellNeighbors, getGrid, type CellId, type SphereGrid } from './grid';
 import type {
   BuildingId,
   City,
   GameState,
+  NestState,
+  Owner,
   Planet,
   PlanetMap,
   Resources,
@@ -49,7 +52,70 @@ export function unitsOnPlanet(state: GameState, planetId: string): Unit[] {
 }
 
 export function unitAt(state: GameState, planetId: string, at: CellId): Unit | undefined {
-  return Object.values(state.units).find((u) => u.planetId === planetId && u.pos === at);
+  return unitsAt(state, planetId, at)[0];
+}
+
+export function byUnitId(a: { id: string }, b: { id: string }): number {
+  return a.id.localeCompare(b.id, 'en', { numeric: true });
+}
+
+/**
+ * The units on a tile, sorted by id. They all have one owner and form that owner's army there
+ * (at most `BALANCE.armySize`); armies are derived, never stored.
+ */
+export function unitsAt(state: GameState, planetId: string, at: CellId): Unit[] {
+  return Object.values(state.units)
+    .filter((u) => u.planetId === planetId && u.pos === at)
+    .sort(byUnitId);
+}
+
+/** True when `count` more units of `owner` may stand on the tile (no other owner, room left). */
+export function hasArmyRoom(
+  state: GameState,
+  planetId: string,
+  at: CellId,
+  owner: Owner,
+  count: number,
+  except: ReadonlySet<string> = new Set(),
+): boolean {
+  const here = unitsAt(state, planetId, at).filter((u) => !except.has(u.id));
+  if (here.some((u) => u.owner !== owner)) return false;
+  return here.length + count <= BALANCE.armySize;
+}
+
+/**
+ * The units given by id, if they form a group that can act together: at least one, no
+ * duplicates, all owned by `owner` and standing on the same tile. Otherwise an error message.
+ */
+export function unitGroup(
+  state: GameState,
+  unitIds: readonly string[],
+  owner: Owner,
+): Unit[] | string {
+  if (unitIds.length === 0) return 'Select at least one unit.';
+  if (new Set(unitIds).size !== unitIds.length) return 'A unit is listed twice.';
+  const units: Unit[] = [];
+  for (const id of unitIds) {
+    const u = state.units[id];
+    if (!u || u.owner !== owner) return 'You can only command your own units.';
+    units.push(u);
+  }
+  const first = units[0] as Unit;
+  if (units.some((u) => u.planetId !== first.planetId || u.pos !== first.pos))
+    return 'The units must stand on the same tile.';
+  return units.sort(byUnitId);
+}
+
+/** A nest's level (1 when unset). */
+export function nestLevel(nest: NestState): number {
+  return nestLevelDef(nest.level ?? 1).level;
+}
+
+/** Fauna of the nest at `cell` alive on its planet. */
+export function nestFauna(state: GameState, planetId: string, cell: CellId): Unit[] {
+  return Object.values(state.units)
+    .filter((u) => u.owner === 'fauna' && u.planetId === planetId && u.homeNest === cell)
+    .sort(byUnitId);
 }
 
 export function isPassable(tile: Tile | undefined): boolean {

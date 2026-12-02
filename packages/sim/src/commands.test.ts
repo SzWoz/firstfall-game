@@ -131,7 +131,7 @@ describe('applyCommand', () => {
       const s = makeTestState();
       const u = addUnit(s, 'marine', cityPos(s));
       const to = line(s, u.pos, 2)[2] as CellId;
-      const r = applyCommand(s, { type: 'moveUnit', unitId: u.id, to });
+      const r = applyCommand(s, { type: 'moveUnits', unitIds: [u.id], to });
       expect(r.ok).toBe(true);
       expect(r.state.units[u.id]?.pos).toEqual(to);
       expect(r.state.units[u.id]?.movesLeft).toBe(UNITS.marine.moves - 2);
@@ -141,7 +141,7 @@ describe('applyCommand', () => {
       const s = makeTestState();
       const u = addUnit(s, 'marine', cityPos(s));
       const to = line(s, u.pos, UNITS.marine.moves + 1)[UNITS.marine.moves + 1] as CellId;
-      expect(applyCommand(s, { type: 'moveUnit', unitId: u.id, to }).ok).toBe(false);
+      expect(applyCommand(s, { type: 'moveUnits', unitIds: [u.id], to }).ok).toBe(false);
     });
 
     it('is blocked by water and charges terrain cost', () => {
@@ -149,10 +149,10 @@ describe('applyCommand', () => {
       const u = addUnit(s, 'marine', cityPos(s));
       const w = neighbors(s, u.pos)[0] as CellId;
       setTerrain(s, w, 'water');
-      expect(applyCommand(s, { type: 'moveUnit', unitId: u.id, to: w }).ok).toBe(false);
+      expect(applyCommand(s, { type: 'moveUnits', unitIds: [u.id], to: w }).ok).toBe(false);
       const f = neighbors(s, u.pos)[3] as CellId;
       setTerrain(s, f, 'forest');
-      const r = applyCommand(s, { type: 'moveUnit', unitId: u.id, to: f });
+      const r = applyCommand(s, { type: 'moveUnits', unitIds: [u.id], to: f });
       expect(r.ok).toBe(true);
       expect(r.state.units[u.id]?.movesLeft).toBe(UNITS.marine.moves - 2);
     });
@@ -161,9 +161,10 @@ describe('applyCommand', () => {
       const s = makeTestState();
       const u = addUnit(s, 'marine', cityPos(s));
       const c = addUnit(s, 'crawler', neighbors(s, u.pos)[0] as CellId);
-      expect(applyCommand(s, { type: 'moveUnit', unitId: u.id, to: c.pos }).ok).toBe(false);
+      expect(applyCommand(s, { type: 'moveUnits', unitIds: [u.id], to: c.pos }).ok).toBe(false);
       expect(
-        applyCommand(s, { type: 'moveUnit', unitId: c.id, to: line(s, u.pos, 2)[2] as CellId }).ok,
+        applyCommand(s, { type: 'moveUnits', unitIds: [c.id], to: line(s, u.pos, 2)[2] as CellId })
+          .ok,
       ).toBe(false);
     });
   });
@@ -173,22 +174,27 @@ describe('applyCommand', () => {
       const s = makeTestState();
       const u = addUnit(s, 'marine', cityPos(s));
       const c = addUnit(s, 'crawler', neighbors(s, u.pos)[0] as CellId, { hp: 100 });
-      const r = applyCommand(s, { type: 'attack', unitId: u.id, target: c.pos });
+      const r = applyCommand(s, { type: 'attack', unitIds: [u.id], target: c.pos });
       expect(r.ok).toBe(true);
       expect(r.state.units[c.id]?.hp).toBeLessThan(100);
       expect(r.state.units[u.id]?.hasAttacked).toBe(true);
       expect(r.state.units[u.id]?.movesLeft).toBe(0);
-      expect(applyCommand(r.state, { type: 'attack', unitId: u.id, target: c.pos }).ok).toBe(false);
+      expect(applyCommand(r.state, { type: 'attack', unitIds: [u.id], target: c.pos }).ok).toBe(
+        false,
+      );
     });
 
     it('rejects non-adjacent and empty targets', () => {
       const s = makeTestState();
       const u = addUnit(s, 'marine', cityPos(s));
       const far = addUnit(s, 'crawler', line(s, u.pos, 2)[2] as CellId);
-      expect(applyCommand(s, { type: 'attack', unitId: u.id, target: far.pos }).ok).toBe(false);
+      expect(applyCommand(s, { type: 'attack', unitIds: [u.id], target: far.pos }).ok).toBe(false);
       expect(
-        applyCommand(s, { type: 'attack', unitId: u.id, target: neighbors(s, u.pos)[3] as CellId })
-          .ok,
+        applyCommand(s, {
+          type: 'attack',
+          unitIds: [u.id],
+          target: neighbors(s, u.pos)[3] as CellId,
+        }).ok,
       ).toBe(false);
     });
 
@@ -198,7 +204,7 @@ describe('applyCommand', () => {
       const n = neighbors(s, u.pos)[0] as CellId;
       setTerrain(s, n, 'alienNest');
       for (let i = 0; i < 20 && tileAt(s, n).nest; i++) {
-        const r = applyCommand(s, { type: 'attack', unitId: u.id, target: n });
+        const r = applyCommand(s, { type: 'attack', unitIds: [u.id], target: n });
         expect(r.ok).toBe(true);
         s = r.state;
         const unit = s.units[u.id];
@@ -215,7 +221,7 @@ describe('applyCommand', () => {
       const s = makeTestState({ seed: 77 });
       const u = addUnit(s, 'marine', cityPos(s));
       const c = addUnit(s, 'crawler', neighbors(s, u.pos)[0] as CellId, { hp: 100 });
-      return applyCommand(s, { type: 'attack', unitId: u.id, target: c.pos }).state;
+      return applyCommand(s, { type: 'attack', unitIds: [u.id], target: c.pos }).state;
     };
     expect(JSON.stringify(run())).toBe(JSON.stringify(run()));
   });

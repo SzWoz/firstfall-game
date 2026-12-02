@@ -30,7 +30,7 @@ function playOpening(seed: string): { actions: GameAction[]; final: GameState } 
     const marine = Object.values(state.units).find((u) => u.owner === 'player');
     if (marine) {
       for (const n of cellNeighbors(grid, marine.pos)) {
-        if (tryAction({ type: 'moveUnit', unitId: marine.id, to: n })) break;
+        if (tryAction({ type: 'moveUnits', unitIds: [marine.id], to: n })) break;
       }
     }
   }

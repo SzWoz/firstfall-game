@@ -14,6 +14,8 @@ export interface UnitDef {
   cost: Partial<Resources>;
   /** Food consumed per turn while alive (player units). */
   upkeepFood: number;
+  /** Fauna: strength tier (1..3); a nest spawns only the tiers its level allows. */
+  tier: number;
 }
 
 export const UNITS: Record<UnitTypeId, UnitDef> = {
@@ -29,6 +31,7 @@ export const UNITS: Record<UnitTypeId, UnitDef> = {
     sight: 0,
     cost: { materials: 10, energy: 5 },
     upkeepFood: 1,
+    tier: 1,
   },
   crawler: {
     id: 'crawler',
@@ -42,5 +45,6 @@ export const UNITS: Record<UnitTypeId, UnitDef> = {
     sight: 5,
     cost: {},
     upkeepFood: 0,
+    tier: 1,
   },
 };

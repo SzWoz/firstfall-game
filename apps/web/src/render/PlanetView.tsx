@@ -16,7 +16,7 @@ import { RESOURCE_IDS } from '@firstfall/sim/data/resources';
 import { buildDistrictError } from '@firstfall/sim/commands';
 import { cellCenter, getGrid, type CellId } from '@firstfall/sim/grid';
 import { reachableTiles } from '@firstfall/sim/movement';
-import { getTerritory, neighborsOf, unitAt, unitsOnPlanet } from '@firstfall/sim/queries';
+import { getTerritory, neighborsOf, unitsAt, unitsOnPlanet } from '@firstfall/sim/queries';
 import { districtYield } from '@firstfall/sim/tileStats';
 import type { DistrictId, PlanetMap, Resources } from '@firstfall/sim/types';
 import { useGameStore } from '../store/gameStore';
@@ -234,22 +234,29 @@ export function PlanetView() {
   );
   const focusCity = planetCities[0];
 
-  const selectedUnit = selection?.kind === 'unit' ? game?.units[selection.unitId] : undefined;
+  const selectedGroup = useMemo(
+    () =>
+      selection?.kind === 'army' && game
+        ? selection.unitIds.map((id) => game.units[id]).filter((u) => u !== undefined)
+        : [],
+    [game, selection],
+  );
+  const selectedIds = useMemo(() => new Set(selectedGroup.map((u) => u.id)), [selectedGroup]);
+  const lead = selectedGroup[0];
 
   const moveTargets = useMemo(() => {
-    if (!game || !selectedUnit || selectedUnit.owner !== 'player') return [];
-    return [...reachableTiles(game, selectedUnit).keys()];
-  }, [game, selectedUnit]);
+    if (!game || !lead || lead.owner !== 'player') return [];
+    return [...reachableTiles(game, selectedGroup).keys()];
+  }, [game, lead, selectedGroup]);
 
   const attackTargets = useMemo(() => {
-    if (!game || !map || !selectedUnit || selectedUnit.owner !== 'player') return [];
-    if (selectedUnit.hasAttacked) return [];
-    return neighborsOf(map, selectedUnit.pos).filter((n) => {
+    if (!game || !map || !lead || lead.owner !== 'player') return [];
+    if (selectedGroup.some((u) => u.hasAttacked)) return [];
+    return neighborsOf(map, lead.pos).filter((n) => {
       if (map.tiles[n]?.nest) return true;
-      const occupant = unitAt(game, selectedUnit.planetId, n);
-      return occupant !== undefined && occupant.owner !== selectedUnit.owner;
+      return unitsAt(game, lead.planetId, n).some((u) => u.owner !== lead.owner);
     });
-  }, [game, map, selectedUnit]);
+  }, [game, map, lead, selectedGroup]);
 
   const buildTargets = useMemo(() => {
     if (!game || !planetId || !buildMode || !map) return [];
@@ -314,10 +321,10 @@ export function PlanetView() {
           order={3}
         />
       )}
-      {selectedUnit && (
+      {lead && (
         <CellOverlay
           surface={surface}
-          cells={[selectedUnit.pos]}
+          cells={[lead.pos]}
           color="#facc15"
           opacity={0.95}
           ring
@@ -332,20 +339,30 @@ export function PlanetView() {
         buildTargets={buildTargetSet}
       />
 
-      {unitsOnPlanet(game, planetId).map((u) => (
-        <UnitMesh
-          key={u.id}
-          unit={u}
-          anchor={cellAnchor(surface, u.pos)}
-          scale={scale}
-          baseY={structureHeight(
-            map.tiles[u.pos],
-            game.cities.some((c) => c.pos === u.pos),
-          )}
-          selected={selectedUnit?.id === u.id}
-          onClick={() => clickTile(u.pos)}
-        />
-      ))}
+      {unitsOnPlanet(game, planetId).map((u) => {
+        // An army stands in a small ring on its tile, one figure per unit.
+        const army = unitsAt(game, planetId, u.pos);
+        const i = army.findIndex((a) => a.id === u.id);
+        const n = army.length;
+        const angle = (i / n) * Math.PI * 2;
+        const r = n > 1 ? 0.32 : 0;
+        return (
+          <UnitMesh
+            key={u.id}
+            unit={u}
+            anchor={cellAnchor(surface, u.pos)}
+            scale={scale}
+            baseY={structureHeight(
+              map.tiles[u.pos],
+              game.cities.some((c) => c.pos === u.pos),
+            )}
+            offset={[Math.cos(angle) * r, Math.sin(angle) * r]}
+            size={n > 1 ? 0.62 : 1}
+            selected={selectedIds.has(u.id)}
+            onClick={() => clickTile(u.pos)}
+          />
+        );
+      })}
     </>
   );
 }

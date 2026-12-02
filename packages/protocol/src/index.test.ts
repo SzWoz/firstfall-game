@@ -15,8 +15,8 @@ describe('protocol', () => {
     const actions: GameAction[] = [
       { type: 'buildDistrict', planetId: s.startPlanetId, at, district: 'barracks' },
       { type: 'trainUnit', cityId: city.id, unit: 'marine' },
-      { type: 'moveUnit', unitId: 'unit-1', to: at },
-      { type: 'attack', unitId: 'unit-1', target: at },
+      { type: 'moveUnits', unitIds: ['unit-1'], to: at },
+      { type: 'attack', unitIds: ['unit-1'], target: at },
       { type: 'endTurn' },
     ];
     for (const a of actions) {
@@ -31,11 +31,11 @@ describe('protocol', () => {
     const bad = [
       { type: 'nuke' },
       { type: 'buildDistrict', planetId: 'p', at: 0, district: 'casino' },
-      { type: 'moveUnit', unitId: 'u', to: 0.5 },
-      { type: 'moveUnit', unitId: 'u', to: -1 },
-      { type: 'moveUnit', unitId: 'u', to: { q: 0, r: 0 } },
+      { type: 'moveUnits', unitIds: ['u'], to: 0.5 },
+      { type: 'moveUnits', unitIds: ['u'], to: -1 },
+      { type: 'moveUnits', unitIds: ['u'], to: { q: 0, r: 0 } },
       { type: 'trainUnit', cityId: 'c', unit: 'dragon' },
-      { type: 'attack', unitId: '', target: 0 },
+      { type: 'attack', unitIds: [''], target: 0 },
     ];
     for (const b of bad) expect(GameActionSchema.safeParse(b).success).toBe(false);
   });

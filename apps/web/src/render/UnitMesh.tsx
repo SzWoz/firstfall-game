@@ -12,16 +12,29 @@ interface Props {
   baseY: number;
   selected: boolean;
   onClick: () => void;
+  /** Place within the tile (model units) and size, for units standing in an army. */
+  offset?: [number, number];
+  size?: number;
 }
 
-export function UnitMesh({ unit, anchor, scale, baseY, selected, onClick }: Props) {
+export function UnitMesh({
+  unit,
+  anchor,
+  scale,
+  baseY,
+  selected,
+  onClick,
+  offset = [0, 0],
+  size = 1,
+}: Props) {
   const def = UNITS[unit.type];
   const hpFrac = Math.max(0, unit.hp / def.maxHp);
   const exhausted = unit.owner === 'player' && unit.movesLeft === 0 && unit.hasAttacked;
   return (
     <group position={anchor.position} quaternion={anchor.quaternion} scale={scale}>
       <group
-        position={[0, baseY, 0]}
+        position={[offset[0], baseY, offset[1]]}
+        scale={size}
         onClick={(e) => {
           e.stopPropagation();
           if (e.delta <= CLICK_DRAG_TOLERANCE) onClick();

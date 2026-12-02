@@ -15,9 +15,13 @@ export const BALANCE = {
   baseUnitCap: 2,
   nestMaxHp: 15,
   nestDefense: 4,
-  /** Nests spawn when turn % interval === 0. */
-  nestSpawnInterval: 3,
-  maxFaunaPerNest: 2,
+  /** A nest gains a level every this many turns since its last level-up (see NEST_LEVELS). */
+  nestLevelUpTurns: 25,
+  /**
+   * Most units of one owner on a tile. The units of one owner on a tile form an army: they move
+   * and attack together, and armies merge or split by moving units between tiles.
+   */
+  armySize: 6,
   /** Fauna wandering is leashed to this distance from their nest when idle. */
   faunaLeash: 5,
   /** Damage formula scale; see sim/combat.ts. */

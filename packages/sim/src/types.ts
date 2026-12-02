@@ -52,6 +52,12 @@ export type Owner = 'player' | 'fauna';
 
 export interface NestState {
   hp: number;
+  /** 1..NEST_LEVELS.length; missing = 1 (saves from before nest levels). */
+  level?: number;
+  /** Turn of the last level-up (or of map generation); missing = 0. */
+  leveledAt?: number;
+  /** Turns left until the next spawn; missing = no timer (the nest is full or not counted yet). */
+  respawnIn?: number;
 }
 
 export interface Tile {

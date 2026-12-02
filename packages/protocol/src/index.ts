@@ -3,6 +3,7 @@
  * Runtime validation (zod) lives here, not in @firstfall/sim, so the simulation stays dependency-free.
  */
 import type { GameAction } from '@firstfall/sim/actions';
+import { BALANCE } from '@firstfall/sim/data/balance';
 import { BUILDING_IDS } from '@firstfall/sim/data/buildings';
 import { DISTRICT_IDS } from '@firstfall/sim/data/districts';
 import { UPGRADE_IDS } from '@firstfall/sim/data/upgrades';
@@ -21,6 +22,13 @@ const id = z.string().min(1).max(64);
 
 /** A CellId on a planet's geodesic grid (range-checked against the map by the sim). */
 export const CellIdSchema = z.number().int().min(0).max(1_000_000);
+
+/** The units of one army (at most `BALANCE.armySize`, no duplicates). */
+const unitIds = z
+  .array(id)
+  .min(1)
+  .max(BALANCE.armySize)
+  .refine((ids) => new Set(ids).size === ids.length, 'duplicate unit id');
 
 export const GameActionSchema = z.discriminatedUnion('type', [
   z.object({
@@ -45,8 +53,8 @@ export const GameActionSchema = z.discriminatedUnion('type', [
     upgrade: z.enum(UPGRADE_IDS as [UpgradeId, ...UpgradeId[]]),
   }),
   z.object({ type: z.literal('trainUnit'), cityId: id, unit: z.enum(UNIT_TYPE_IDS) }),
-  z.object({ type: z.literal('moveUnit'), unitId: id, to: CellIdSchema }),
-  z.object({ type: z.literal('attack'), unitId: id, target: CellIdSchema }),
+  z.object({ type: z.literal('moveUnits'), unitIds: unitIds, to: CellIdSchema }),
+  z.object({ type: z.literal('attack'), unitIds: unitIds, target: CellIdSchema }),
   z.object({ type: z.literal('endTurn') }),
 ]);
 

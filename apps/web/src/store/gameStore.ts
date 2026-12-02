@@ -4,7 +4,7 @@ import type { Command } from '@firstfall/sim/commands';
 import type { CellId } from '@firstfall/sim/grid';
 import { reachableTiles } from '@firstfall/sim/movement';
 import { createNewGame } from '@firstfall/sim/newGame';
-import { getMap, neighborsOf, unitAt } from '@firstfall/sim/queries';
+import { getMap, neighborsOf, unitsAt } from '@firstfall/sim/queries';
 import type { DistrictId, GameState } from '@firstfall/sim/types';
 import { create } from 'zustand';
 import { ApiRequestError, api, type SessionUser } from '../api/client';
@@ -15,7 +15,12 @@ export type View = 'menu' | 'system' | 'planet';
 /** The district the player has zoomed into to manage its building slots. */
 export type DistrictView = { at: CellId; slot: number | null } | null;
 
-export type Selection = { kind: 'tile'; at: CellId } | { kind: 'unit'; unitId: string } | null;
+/**
+ * A selected tile, or the army on a tile: `unitIds` is the part of it that acts (all of it by
+ * default; picking a subset in the panel splits it off when it moves).
+ */
+export type Selection =
+  { kind: 'tile'; at: CellId } | { kind: 'army'; at: CellId; unitIds: string[] } | null;
 
 /**
  * local: guest game saved to IndexedDB.
@@ -80,6 +85,8 @@ interface GameStore {
   selectSlot: (slot: number | null) => void;
   closeDistrict: () => void;
   clickTile: (at: CellId) => void;
+  /** Adds or removes a unit of the selected army from the acting group. */
+  toggleArmyUnit: (unitId: string) => void;
   clearSelection: () => void;
   showMessage: (text: string, kind?: 'error' | 'info') => void;
   clearMessage: () => void;
@@ -95,8 +102,18 @@ export const useGameStore = create<GameStore>((set, get) => {
   /** Replaces the displayed state, dropping a selected unit that no longer exists. */
   const showState = (game: GameState) => {
     const { selection } = get();
-    const keep = selection?.kind === 'unit' ? Boolean(game.units[selection.unitId]) : true;
-    set({ game, selection: keep ? selection : null });
+    if (selection?.kind !== 'army') {
+      set({ game, selection });
+      return;
+    }
+    // Follow the selected units (they may have moved); drop the ones that died.
+    const alive = selection.unitIds.map((id) => game.units[id]).filter((u) => u !== undefined);
+    const first = alive[0];
+    const unitIds = alive.filter((u) => u.pos === first?.pos).map((u) => u.id);
+    set({
+      game,
+      selection: first ? { kind: 'army', at: first.pos, unitIds } : null,
+    });
   };
 
   const enterGame = (game: GameState, session: Session) => {
@@ -419,27 +436,43 @@ export const useGameStore = create<GameStore>((set, get) => {
         }
         return;
       }
-      const occupant = unitAt(game, activePlanetId, at);
-      if (selection?.kind === 'unit') {
-        const unit = game.units[selection.unitId];
+      const here = unitsAt(game, activePlanetId, at);
+      if (selection?.kind === 'army') {
+        const group = selection.unitIds.map((id) => game.units[id]).filter((u) => u !== undefined);
+        const lead = group[0];
         const map = getMap(game, activePlanetId);
-        if (map && unit && unit.owner === 'player' && unit.pos !== at) {
-          const tile = map.tiles[at];
-          const hostile = (occupant && occupant.owner !== 'player') || Boolean(tile?.nest);
-          if (hostile && neighborsOf(map, unit.pos).includes(at)) {
-            dispatch({ type: 'attack', unitId: unit.id, target: at });
+        if (map && lead && lead.owner === 'player' && lead.pos !== at) {
+          const unitIds = group.map((u) => u.id);
+          const hostile = here.some((u) => u.owner !== 'player') || Boolean(map.tiles[at]?.nest);
+          if (hostile && neighborsOf(map, lead.pos).includes(at)) {
+            dispatch({ type: 'attack', unitIds, target: at });
             return;
           }
-          if (!occupant && reachableTiles(game, unit).has(at)) {
-            dispatch({ type: 'moveUnit', unitId: unit.id, to: at });
+          if (!hostile && reachableTiles(game, group).has(at)) {
+            // Moving onto a friendly army merges; the moved units stay selected.
+            dispatch({ type: 'moveUnits', unitIds, to: at });
             return;
           }
         }
       }
       set({
-        selection: occupant ? { kind: 'unit', unitId: occupant.id } : { kind: 'tile', at },
+        selection:
+          here.length > 0
+            ? { kind: 'army', at, unitIds: here.map((u) => u.id) }
+            : { kind: 'tile', at },
         message: null,
       });
+    },
+
+    toggleArmyUnit: (unitId) => {
+      const { selection, game } = get();
+      if (selection?.kind !== 'army' || !game) return;
+      const has = selection.unitIds.includes(unitId);
+      if (has && selection.unitIds.length === 1) return; // keep at least one
+      const unitIds = has
+        ? selection.unitIds.filter((id) => id !== unitId)
+        : [...selection.unitIds, unitId];
+      set({ selection: { ...selection, unitIds } });
     },
 
     /** Esc / click on empty space: leave the district view first, then drop the selection. */

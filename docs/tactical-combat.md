@@ -23,6 +23,13 @@ plan at the same time).
 The map moves from "one unit per tile" to **armies**: a tile holds at most one army of up to
 `BALANCE.armySize` (6) units of one owner.
 
+**As built (slice 0 done):** armies are derived, not stored: the units of one owner on a tile are
+its army (`unitsAt`), so there is no `Army` record and no save migration. Commands are
+`moveUnits { unitIds, to }` (a subset splits, moving onto a friendly army merges) and
+`attack { unitIds, target }`. The planned `Army` state, `splitArmy` / `mergeArmy` and the
+migration below are not needed. Nest levels, capacity and the respawn timer are in
+`sim/data/fauna.ts` (`NEST_LEVELS`). The battle brood fields of `NEST_LEVELS` come with slice 1.
+
 - State: `Army { id, owner, planetId, pos, unitIds }` in `GameState.armies`; a `Unit` gets
   `armyId` instead of its own `pos`. Plain data (rule 2). This changes the state shape, so it
   needs `CURRENT_SAVE_VERSION` + a `migrateSave` step: every old unit becomes its own army of 1.

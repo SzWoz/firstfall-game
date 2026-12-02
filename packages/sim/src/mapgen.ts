@@ -638,10 +638,24 @@ function placeNests(rng: RngHolder, map: PlanetMap, start: CellId): void {
       placed.push(t.cell);
     }
   }
+  const closest = [...placed].sort(
+    (a, b) => cellDistance(grid, start, a) - cellDistance(grid, start, b) || a - b,
+  )[0];
+  const weights = PLANETGEN.nestLevelWeights;
+  const total = weights.reduce((a, b) => a + b, 0);
   for (const p of placed) {
     const tile = map.tiles[p] as Tile;
+    let level = 1;
+    let r = random(rng) * total;
+    for (let i = 0; i < weights.length; i++) {
+      r -= weights[i] as number;
+      if (r < 0) {
+        level = i + 1;
+        break;
+      }
+    }
     tile.terrain = 'alienNest';
-    tile.nest = { hp: BALANCE.nestMaxHp };
+    tile.nest = { hp: BALANCE.nestMaxHp, level: p === closest ? 1 : level, leveledAt: 0 };
   }
 }
 

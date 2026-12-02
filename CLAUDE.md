@@ -295,16 +295,30 @@ Every error body has the `ApiError` shape `{ error, code, failedAt?, seq? }`.
   Thresholds are percentiles, so every seed gets a similar mix. The city starts on plains away
   from the poles, with passable neighbors, forest and hills/mountains nearby, and at least 15% of
   the planet reachable by land. Nests go on reachable plains/forest/swamp far enough away.
-- Units: one per tile. Both water types and nests are impassable. Moving costs the terrain's `moveCost`. A
+- Armies (derived, never stored): the units of one owner on a tile form an army, at most
+  `BALANCE.armySize` (6); a tile never holds two owners. `unitsAt` lists them, `unitGroup`
+  validates a group, `hasArmyRoom` checks space. `moveUnits { unitIds, to }` moves units of one
+  tile together, as far as the slowest; a subset splits the army, a friendly tile merges into it
+  (armies pass through friendly tiles, never hostile ones). `attack { unitIds, target }`: each
+  attacker in id order hits the weakest enemy on the target tile (lowest hp, then id), or the nest
+  when none is left. Fauna on one tile act as a pack (fauna.ts).
+- Units: both water types and nests are impassable. Moving costs the terrain's `moveCost`. A
   newly trained unit can act from the next turn. An attack targets an adjacent enemy or nest and
   ends the unit's movement.
 - Damage = `round(atk² / (atk + def) * damageScale) + rand(-1..1)`, minimum 1. Defense includes the
   defender's terrain bonus. A defender that survives counterattacks. Nests don't counterattack;
   destroying one sets `milestones.firstNestDestroyed`.
-- Fauna: each nest spawns a Crawler every `nestSpawnInterval` turns, up to `maxFaunaPerNest` alive.
+- Nests (`sim/data/fauna.ts`, `NEST_LEVELS`): a nest has a level 1–3 (`NestState.level`, rolled
+  at generation with `PLANETGEN.nestLevelWeights`, the nest nearest the start is level 1) that
+  grows every `BALANCE.nestLevelUpTurns` turns (`ageNests`; damage doesn't reset it). Its level
+  sets the fauna tiers it may spawn (`UnitDef.tier`), its capacity (most of its units alive) and
+  `respawnTurns`. Below capacity its timer (`respawnIn`) counts down and spawns one unit, joining
+  a pack of the same nest next to it when there is room; a full nest's timer stands still.
+- Fauna: each nest spawns Crawlers as above.
   A Crawler hunts player units within `sight`, otherwise raids a city within sight (steals
   resources), otherwise wanders, leashed to its nest.
-- `endTurn` order: production per network → fauna act → turrets fire → nests spawn → player units refresh → `turn++`.
+- `endTurn` order: production per network → fauna packs act → turrets fire → nests age → nests
+  spawn → player units refresh → `turn++`.
   The year is shown as `FF+<turn>`.
 
 ## How to add a new district type
