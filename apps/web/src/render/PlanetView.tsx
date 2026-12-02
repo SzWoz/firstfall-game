@@ -42,6 +42,7 @@ import { battleLabel } from '../store/battle';
 import { CLICK_DRAG_TOLERANCE } from './input';
 import { isEngaged } from '@firstfall/sim/battle/engage';
 import { UnitMesh } from './UnitMesh';
+import { DyingUnits } from './units/DyingUnits';
 
 /** Model materials, warmed up with the planet view's lights. */
 const MODEL_WARMUP = modelWarmupMaterials();
@@ -409,6 +410,7 @@ export function PlanetView() {
           />
         );
       })}
+      <DyingUnits planetId={planetId} />
     </>
   );
 }

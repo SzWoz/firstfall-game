@@ -18,6 +18,10 @@ import { plannedBattle } from '../../store/battle';
 import { useGameStore } from '../../store/gameStore';
 import { CLICK_DRAG_TOLERANCE } from '../input';
 import { TextSprite } from '../TextSprite';
+import { battleIdleAnim, playbackAnims, type BattleAnim } from '../units/battleAnim';
+import { unitSeed } from '../units/squad';
+import { BATTLE_SQUAD_SCALE } from '../units/unitModels';
+import { UnitSquad } from '../units/UnitSquad';
 import {
   TICKS_PER_SECOND,
   TURRET_HOVER,
@@ -182,25 +186,28 @@ function Turret({ pos }: { pos: [number, number, number] }) {
 }
 
 function Figure({
-  owner,
+  id,
   type,
   pos,
   hp,
-  alpha = 1,
+  anim,
   selected,
   onClick,
 }: {
+  id: string;
   owner: Owner;
   type: UnitTypeId;
   pos: [number, number, number];
   hp: number;
+  /** Fading out after death (the squad's death clip shows it). */
   alpha?: number;
+  /** Which clip the squad plays (see render/units/battleAnim.ts). */
+  anim?: BattleAnim;
   selected?: boolean;
   onClick?: () => void;
 }) {
   const def = UNITS[type];
   const frac = Math.max(0, hp / def.maxHp);
-  const transparent = alpha < 1;
   return (
     <group
       position={pos}
@@ -209,27 +216,13 @@ function Figure({
         if (onClick && e.delta <= CLICK_DRAG_TOLERANCE) onClick();
       }}
     >
-      {owner === 'player' ? (
-        <mesh position={[0, 0.55, 0]}>
-          <capsuleGeometry args={[0.28, 0.5, 4, 8]} />
-          <meshStandardMaterial
-            color={def.color}
-            emissive={selected ? '#1d4ed8' : '#000'}
-            transparent={transparent}
-            opacity={alpha}
-          />
-        </mesh>
-      ) : (
-        <mesh position={[0, 0.4, 0]} rotation={[Math.PI, 0, 0]}>
-          <coneGeometry args={[0.42, 0.8, 5]} />
-          <meshStandardMaterial
-            color={def.color}
-            flatShading
-            transparent={transparent}
-            opacity={alpha}
-          />
-        </mesh>
-      )}
+      <UnitSquad
+        type={type}
+        seed={unitSeed(id)}
+        scale={BATTLE_SQUAD_SCALE}
+        hpFrac={frac}
+        {...(anim ?? { state: 'idle' })}
+      />
       {selected && (
         <mesh position={[0, 0.03, 0]} rotation={[-Math.PI / 2, 0, 0]}>
           <ringGeometry args={[0.6, 0.78, 24]} />
@@ -394,6 +387,8 @@ function PlanningLayer({ battle }: { battle: BattleState }) {
       {battle.units.map((u) => (
         <Figure
           key={u.id}
+          id={u.id}
+          anim={battleIdleAnim(battle, u.owner, u.cell)}
           owner={u.owner}
           type={u.type}
           pos={cellPosition(battle.field, u.cell)}
@@ -438,10 +433,21 @@ function PlaybackLayer({
   figures: FigureSample[];
   sample: ReturnType<typeof samplePlayback>;
 }) {
+  const playback = useGameStore((s) => s.battlePlayback);
+  const anims = playbackAnims(playback, { ...sample, figures }, battle);
   return (
     <>
       {figures.map((f) => (
-        <Figure key={f.id} owner={f.owner} type={f.type} pos={f.pos} hp={f.hp} alpha={f.alpha} />
+        <Figure
+          key={f.id}
+          id={f.id}
+          anim={anims.get(f.id)}
+          owner={f.owner}
+          type={f.type}
+          pos={f.pos}
+          hp={f.hp}
+          alpha={f.alpha}
+        />
       ))}
       {battle.structures.map((s) => {
         const st = sample.structures.find((x) => x.id === s.id);

@@ -19,7 +19,7 @@ export const TICKS_PER_SECOND = 10;
 /** Pause between two rounds of one playback, in ticks. */
 const ROUND_GAP = 6;
 /** Ticks a dead unit takes to fade out, and a tracer stays visible. */
-const FADE_TICKS = 6;
+const FADE_TICKS = 18;
 const TRACER_TICKS = 3;
 const TURRET_TRACER_TICKS = 6;
 /** Ticks an entering unit takes to rise out of the ground (within the gap after a round). */
