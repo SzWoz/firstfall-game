@@ -562,6 +562,44 @@ cities, no after-turn battle report, the "nearby armies" panel is missing, and o
 for a unit are not re-validated when the battle changes under them (a stale plan just shows the
 validation error until cleared).
 
+### As built (slice 3, partial)
+
+Districts, the turret trait and the nest brood are done in the sim (`SIM_VERSION` 13); the
+battle view draws them with simple primitives.
+
+- **Districts on the field** (`addDistrict` in `battle/field.ts`, data in `PATCH_RULES.district`
+  / `PATCH_RULES.upgrade`): a district tile's patch (defended tile or neighbor, whichever side
+  attacks) gets one `building` obstacle (full cover, blocks sight) per built slot, `buildingRing`
+  (2) cells from the center, slot i of n in direction `floor(6i / n)`. `perimeterWall` places
+  `wall` obstacles on the ring 3 cells from the center with 3 gates 2 cells wide (river cells
+  stay open). Structures are placed before the terrain and feature scatter, so scatter avoids
+  them.
+- **Turret trait:** `defenseTurret` adds a `BattleTrait { id: 'turret-<mapCell>-<slot>', kind:
+'turret', owner: 'player', patch, cell, attack }` to `BattleField.traits` (cities belong to the
+  player). In `resolveRound`, an enemy entering a cell of that patch takes one automatic shot
+  (always hits, `rollDamage(turretAttack, defense)` with the battle RNG), at most once per round
+  per turret, before overwatch reactions. It shows up as a `hit` event with `mode: 'turret'` and
+  `unitId` = the trait id. `runTurrets` skips every district whose map cell is a patch of an
+  ongoing battle (no double counting).
+- **Nest brood** (`brood` in `battle/engage.ts`, `NEST_LEVELS.broodEvery` / `broodCount`): after
+  every round with no result while the nest structure stands, if `round % broodEvery === 0`, the
+  battle RNG rolls the count and each unit's type (tiers of the nest's level). Each is created at
+  once as a map unit on the nest tile (`homeNest` = the nest, full hp) and pushed onto the fauna
+  queue at patch 0, then `enterReinforcements` lets it enter next to the nest while the side has
+  room (else it waits in the queue). `stepBattle` (resolve, write back, brood) is shared by
+  `playRound` and the client's round preview, so playback matches.
+- **Burrow back:** when a battle at a nest ends (`finishBattle`) and the nest still stands, its
+  living fauna above `NEST_LEVELS.capacity` are removed (keep highest tier, then most hp, then
+  lowest id).
+- **View:** buildings are octagonal blocks with a glowing band, walls are low hex blocks, cells of
+  a turret-covered patch are tinted orange; turret shots draw tracers from the patch center.
+- Tests: `battle/structures.test.ts`.
+
+**Left:** side abilities (suppressing fire, seal gates) and their cooldowns; battle roles of
+boost upgrades (crop drones spotting, auto haulers supply drop); the swarm brood (spawn at the
+fauna edge with a budget, overflow back into the swarm's army); a turret model on the field and
+turret shots that can miss.
+
 ## Open questions
 
 - **Rounds per map turn** (start: 3), **round length** (start: 5 s, 50 ticks) and **AP**

@@ -1,10 +1,10 @@
 /**
  * What a map hex brings onto its patch of the tactical battlefield (sim/battle/field.ts), as
- * data: per terrain, river and feature, which obstacles, slow cells and high ground it scatters.
- * Plan: docs/tactical-combat.md, section 3. Districts, buildings and upgrades get rows here in a
- * later slice (`PATCH_RULES` is meant to grow), so battle bonuses stay data, not resolver code.
+ * data: per terrain, river and feature, which obstacles, slow cells and high ground it scatters;
+ * per district and upgrade, which structures and hex traits it places. Plan:
+ * docs/tactical-combat.md, section 3.
  */
-import type { BattleObstacleId, FeatureId, TerrainId } from '../types';
+import type { BattleObstacleId, FeatureId, TerrainId, UpgradeId } from '../types';
 
 export interface ObstacleDef {
   name: string;
@@ -25,6 +25,8 @@ export const OBSTACLES: Record<BattleObstacleId, ObstacleDef> = {
   crystal: { name: 'Crystal spire', cover: 1, sight: 'clear' },
   vent: { name: 'Vent stack', cover: 2, sight: 'block' },
   mound: { name: 'Brood mound', cover: 1, sight: 'clear' },
+  building: { name: 'Building', cover: 2, sight: 'block' },
+  wall: { name: 'Wall', cover: 2, sight: 'block' },
 };
 
 /** `clusters` seed cells, each grown to about `size` connected cells. */
@@ -47,11 +49,25 @@ export interface PatchRule {
  */
 export const PATCH_CLEAR_RADIUS = 1;
 
+/** What a district upgrade puts on its district's patch (for the district's owner). */
+export interface UpgradePatchRule {
+  /**
+   * A ring of `wall` cells `ring` cells from the patch center with `gates` gaps of `gateWidth`
+   * cells, evenly spaced (river cells stay open).
+   */
+  wall?: { ring: number; gates: number; gateWidth: number };
+  /** Hex trait "turret coverage" over the patch (strength `UpgradeDef.turretAttack`). */
+  turret?: true;
+}
+
 export const PATCH_RULES: {
   terrain: Record<TerrainId, PatchRule>;
   /** A river crosses the patch through its center as a band of slow cells. */
   river: { width: number };
   feature: Record<FeatureId, PatchRule>;
+  /** A district's buildings stand as `building` blocks this many cells from the patch center. */
+  district: { buildingRing: number };
+  upgrade: Record<UpgradeId, UpgradePatchRule>;
 } = {
   terrain: {
     deepWater: { blocked: true },
@@ -86,5 +102,14 @@ export const PATCH_RULES: {
     crystalField: { obstacles: [{ obstacle: 'crystal', clusters: 3, size: 1 }] },
     geothermalVent: { obstacles: [{ obstacle: 'vent', clusters: 2, size: 1 }] },
     fertileGrove: { obstacles: [{ obstacle: 'tree', clusters: 2, size: 2 }] },
+  },
+  district: { buildingRing: 2 },
+  upgrade: {
+    perimeterWall: { wall: { ring: 3, gates: 3, gateWidth: 2 } },
+    defenseTurret: { turret: true },
+    fusionCell: {},
+    cropDrones: {},
+    autoHaulers: {},
+    holoTraining: {},
   },
 };

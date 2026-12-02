@@ -6,15 +6,25 @@
 import { BALANCE } from '../data/balance';
 import { OBSTACLES, PATCH_CLEAR_RADIUS, PATCH_RULES, type PatchRule } from '../data/battlefield';
 import type { CellId } from '../grid';
-import { getMap, neighborsOf } from '../queries';
+import { UPGRADES } from '../data/upgrades';
+import { districtSlots, districtUpgrades, getMap, neighborsOf } from '../queries';
 import { randomInt, type RngHolder, type RngState } from '../rng';
-import type { BattleCell, BattleCellId, BattleField, BattlePatch, GameState, Tile } from '../types';
+import type {
+  BattleCell,
+  BattleCellId,
+  BattleField,
+  BattlePatch,
+  BattleTrait,
+  GameState,
+  Tile,
+} from '../types';
 import {
   HEX_DIRS,
   hexAdd,
   hexDistance,
   hexLine,
   hexNeighbors,
+  hexRing,
   hexRotate,
   hexScale,
   hexesInRange,
@@ -232,10 +242,63 @@ function addRiver(field: BattleField, rng: RngHolder, centerAxial: Axial, radius
 }
 
 /**
+ * A district's structures on its patch: one `building` block per built slot on the ring
+ * `PATCH_RULES.district.buildingRing` (slot i of n in direction floor(6i / n)), wall rings with
+ * gates from `wall` upgrades, and hex traits from `turret` upgrades. Cities belong to the
+ * player, so the traits are the player's whichever side attacks.
+ */
+function addDistrict(
+  field: BattleField,
+  tile: Tile,
+  patch: number,
+  centerAxial: Axial,
+  traits: BattleTrait[],
+): void {
+  const place = (a: Axial, obstacle: 'building' | 'wall') => {
+    const id = cellIdOf(field, a);
+    const c = id === undefined ? undefined : field.cells[id];
+    if (!c || c.patch !== patch || c.blocked || c.river) return;
+    c.obstacle = obstacle;
+  };
+  const slots = districtSlots(tile);
+  slots.forEach((b, i) => {
+    if (!b) return;
+    const dir = HEX_DIRS[Math.floor((6 * i) / slots.length) % 6] as Axial;
+    place(hexAdd(centerAxial, hexScale(dir, PATCH_RULES.district.buildingRing)), 'building');
+  });
+  const center = (field.patches[patch] as BattlePatch).center;
+  districtUpgrades(tile).forEach((up, slot) => {
+    if (!up) return;
+    const rule = PATCH_RULES.upgrade[up];
+    if (rule.wall) {
+      const ring = hexRing(centerAxial, rule.wall.ring);
+      const gates = new Set<number>();
+      for (let g = 0; g < rule.wall.gates; g++) {
+        const start = Math.floor((g * ring.length) / rule.wall.gates);
+        for (let w = 0; w < rule.wall.gateWidth; w++) gates.add((start + w) % ring.length);
+      }
+      ring.forEach((a, i) => {
+        if (!gates.has(i)) place(a, 'wall');
+      });
+    }
+    if (rule.turret && UPGRADES[up].turretAttack > 0) {
+      traits.push({
+        id: `turret-${tile.cell}-${slot}`,
+        kind: 'turret',
+        owner: 'player',
+        patch,
+        cell: center,
+        attack: UPGRADES[up].turretAttack,
+      });
+    }
+  });
+}
+
+/**
  * Builds the battlefield for a fight over map tile `at`: the tile and each of its map neighbors
  * (ring order) become one hex patch of radius `BALANCE.battlePatchRadius`, patch 0 in the
- * middle, patch i + 1 in direction i. Each patch gets its tile's terrain, river and feature
- * rules (PATCH_RULES), scattered with a battle RNG seeded by `seed`. Only tile data and the seed
+ * middle, patch i + 1 in direction i. Each patch gets its tile's terrain, river, district and
+ * feature rules (PATCH_RULES), scattered with a battle RNG seeded by `seed`. Only tile data and the seed
  * are read, so the same battle always gets the same field.
  */
 export function generateBattleField(
@@ -274,6 +337,7 @@ export function generateBattleField(
   });
 
   const rng: RngHolder = { rngState: seed };
+  const traits: BattleTrait[] = [];
   sources.forEach((src, patch) => {
     const tile = map.tiles[src.mapCell] as Tile;
     const cells = patchCells(field, patch);
@@ -284,8 +348,10 @@ export function generateBattleField(
       return;
     }
     if (tile.hasRiver) addRiver(field, rng, src.center, radius);
+    if (tile.district && tile.ownerCityId) addDistrict(field, tile, patch, src.center, traits);
     applyRule(field, rng, base, cells, center);
     if (tile.feature) applyRule(field, rng, PATCH_RULES.feature[tile.feature], cells, center);
   });
+  if (traits.length > 0) field.traits = traits;
   return field;
 }

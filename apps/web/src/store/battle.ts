@@ -5,9 +5,9 @@
  */
 import { BALANCE } from '@firstfall/sim/data/balance';
 import { aiOrders } from '@firstfall/sim/battle/ai';
-import { getBattle, playRound, refreshBattle } from '@firstfall/sim/battle/engage';
+import { getBattle, playRound, refreshBattle, stepBattle } from '@firstfall/sim/battle/engage';
 import { stepApCost } from '@firstfall/sim/battle/query';
-import { battleOutcome, resolveRound, type BattleEvent } from '@firstfall/sim/battle/resolve';
+import { battleOutcome, type BattleEvent } from '@firstfall/sim/battle/resolve';
 import { cloneState } from '@firstfall/sim/draft';
 import type {
   BattleCellId,
@@ -69,7 +69,7 @@ export function previewRounds(
       break;
     }
     const player = playerOrders === 'auto' ? aiOrders(battle, 'player') : playerOrders;
-    const { battle: after, events } = resolveRound(battle, player, aiOrders(battle, 'fauna'));
+    const { battle: after, events } = stepBattle(probe, battle, player);
     rounds.push({ before, after, events });
     if (after.result) break;
     playRound(work, battleId, playerOrders);

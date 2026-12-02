@@ -29,6 +29,8 @@ import {
 } from './layout';
 
 const RIVER_COLOR = '#2f6f99';
+/** Tint of cells covered by a turret trait. */
+const TURRET_TINT = new Color('#f97316');
 const WATER_COLOR = '#1d4e75';
 
 function cellColor(battle: BattleState, id: BattleCellId): Color {
@@ -40,6 +42,8 @@ function cellColor(battle: BattleState, id: BattleCellId): Color {
   if (c.high) col.multiplyScalar(1.15);
   // Patches alternate slightly so the map tiles they come from stay readable.
   if (c.patch % 2 === 1) col.multiplyScalar(0.93);
+  if (battle.field.traits?.some((t) => t.kind === 'turret' && t.patch === c.patch))
+    col.lerp(TURRET_TINT, 0.18);
   return col;
 }
 
@@ -101,6 +105,26 @@ function Obstacle({ kind, pos }: { kind: BattleObstacleId; pos: [number, number,
         <mesh position={[x, y + 0.25, z]} raycast={() => null}>
           <cylinderGeometry args={[0.3, 0.55, 0.5, 8]} />
           <meshStandardMaterial color="#7c2d12" emissive="#c2410c" emissiveIntensity={0.6} />
+        </mesh>
+      );
+    case 'building':
+      return (
+        <group position={[x, y, z]}>
+          <mesh position={[0, 0.7, 0]} raycast={() => null}>
+            <cylinderGeometry args={[0.75, 0.85, 1.4, 8]} />
+            <meshStandardMaterial color="#64748b" flatShading />
+          </mesh>
+          <mesh position={[0, 1.45, 0]} raycast={() => null}>
+            <cylinderGeometry args={[0.8, 0.8, 0.08, 8]} />
+            <meshStandardMaterial color="#38bdf8" emissive="#0284c7" />
+          </mesh>
+        </group>
+      );
+    case 'wall':
+      return (
+        <mesh position={[x, y + 0.45, z]} raycast={() => null}>
+          <cylinderGeometry args={[0.92, 0.92, 0.9, 6]} />
+          <meshStandardMaterial color="#94a3b8" flatShading />
         </mesh>
       );
     case 'mound':

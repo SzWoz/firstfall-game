@@ -348,6 +348,13 @@ Every error body has the `ApiError` shape `{ error, code, failedAt?, seq? }`.
   A pack hunts player armies within `sight` (opening a battle), otherwise raids a city within
   sight (steals resources), otherwise wanders, leashed to its nest. Engaged fauna don't act on
   the map and turrets don't fire at them.
+- Battlefield structures (`sim/battle/`, `PATCH_RULES.district` / `.upgrade`): a district's
+  patch has one full-cover `building` block per built slot around its center; `perimeterWall`
+  adds a gated `wall` ring; `defenseTurret` adds a turret trait (`BattleField.traits`): an enemy
+  entering the patch takes one auto shot per round per turret, and the map turret stays silent
+  while its patch is in a battle. A nest battle broods (`NEST_LEVELS.broodEvery` / `broodCount`):
+  new map fauna on the nest tile that enter the field or the fauna queue; after the battle the
+  nest's fauna above its capacity burrow back.
 - `endTurn` order: battles auto-play their remaining rounds (AI, battle id order) → production
   per network → fauna packs act → turrets fire → nests age → nests spawn → reinforcements join
   battle queues, battles get their rounds back → player units refresh → `turn++`.

@@ -145,6 +145,7 @@ export function samplePlayback(pb: BattlePlayback, elapsedTicks: number): Playba
   }
   const where = new Map(figures.map((f) => [f.id, f.pos]));
   for (const s of r.before.structures) where.set(s.id, pos(s.cell));
+  for (const t of field.traits ?? []) where.set(t.id, pos(t.cell));
 
   const tracers: TracerSample[] = [];
   for (const e of r.events) {

@@ -110,7 +110,7 @@ export function resolveNestAttack(
 
 /**
  * Mutates the draft: every district turret fires once (fauna engaged in a battle excepted: the
- * battle is fought on its own field) at the weakest fauna unit on or next to
+ * battle is fought on its own field; a district whose patch is part of a battle stays silent) at the weakest fauna unit on or next to
  * its tile (lowest hp, then id), in (planet, cell, slot) order. Turrets take no damage.
  */
 export function runTurrets(draft: GameState): void {
@@ -119,6 +119,11 @@ export function runTurrets(draft: GameState): void {
     if (!map) continue;
     for (const tile of map.tiles) {
       if (!tile.district || !tile.ownerCityId) continue;
+      // While its patch is part of a battle, the turret fights only on the battlefield.
+      const inBattle = (draft.battles ?? []).some(
+        (b) => b.planetId === planet.id && b.field.patches.some((p) => p.mapCell === tile.cell),
+      );
+      if (inBattle) continue;
       for (const up of districtUpgrades(tile)) {
         const attack = up ? UPGRADES[up].turretAttack : 0;
         if (attack <= 0) continue;

@@ -11,7 +11,8 @@
  *   paid (slow cells cost double). Two movers entering one cell: higher initiative, then lower
  *   id, takes it, the others stop. A cell still occupied at the start of the tick makes the mover
  *   wait (giving up after `battleWaitTicks`); two units swapping cells both stop;
- * - after each entry, idle enemies on overwatch with AP left fire a reaction shot at the mover,
+ * - after each entry, an enemy turret trait covering the cell fires once (once per round per
+ *   turret), then idle enemies on overwatch with AP left fire a reaction shot at the mover,
  *   and an advancing mover with spare AP fires one snap shot;
  * - shots land: a shot whose target died or left range / line of sight is not spent (AP back);
  * - idle units with AP left and no steps: `hold`, `advance` and `retreat` attack the best enemy
@@ -37,6 +38,7 @@ import type {
 import {
   coverAgainst,
   enterCost,
+  fieldCell,
   fieldDistance,
   fieldNeighbors,
   isOpenCell,
@@ -71,7 +73,8 @@ export type BattleEvent =
       target: string;
       damage: number;
       chance: number;
-      mode: ShotMode | 'melee';
+      /** `turret`: a turret trait's automatic shot (`unitId` is the trait id; it always hits). */
+      mode: ShotMode | 'melee' | 'turret';
     }
   | { tick: number; type: 'miss'; unitId: string; target: string; chance: number; mode: ShotMode }
   /** A unit or structure (by id) was destroyed. */
@@ -342,7 +345,35 @@ export function resolveRound(
   const reserved = (a: Actor) =>
     a.steps.reduce((sum, s) => sum + stepApCost(field, a.u.type, s), 0);
 
+  /** Turret traits that already fired this round. */
+  const turretsFired = new Set<string>();
+  /** A mover entering a cell covered by an enemy turret takes its shot (once per round each). */
+  const turretFire = (mover: Actor, tick: number) => {
+    const patch = fieldCell(field, mover.u.cell)?.patch;
+    for (const t of field.traits ?? []) {
+      if (!mover.alive) return;
+      if (t.kind !== 'turret' || t.owner === mover.u.owner || t.patch !== patch) continue;
+      if (turretsFired.has(t.id)) continue;
+      const victim = target(mover.u.id);
+      if (!victim) return;
+      turretsFired.add(t.id);
+      const damage = rollDamage(battle, t.attack, victim.defense);
+      events.push({
+        tick,
+        type: 'hit',
+        unitId: t.id,
+        target: mover.u.id,
+        damage,
+        chance: 100,
+        mode: 'turret',
+      });
+      mover.u.hp -= damage;
+      if (mover.u.hp <= 0) kill(mover.u.id, t.id, tick);
+    }
+  };
+
   const react = (mover: Actor, tick: number) => {
+    turretFire(mover, tick);
     for (const w of living()) {
       if (!mover.alive) return;
       if (w.u.owner === mover.u.owner || w.u.stance !== 'overwatch') continue;

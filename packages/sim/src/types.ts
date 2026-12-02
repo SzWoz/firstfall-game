@@ -211,7 +211,17 @@ export interface GameState {
 /** Index of a cell in `BattleField.cells` (dense axial box, see battle/hexgrid.ts). */
 export type BattleCellId = number;
 /** Something standing on a battle cell; impassable, see data/battlefield.ts (`OBSTACLES`). */
-export type BattleObstacleId = 'tree' | 'boulder' | 'rock' | 'crystal' | 'vent' | 'mound';
+export type BattleObstacleId =
+  | 'tree'
+  | 'boulder'
+  | 'rock'
+  | 'crystal'
+  | 'vent'
+  | 'mound'
+  /** A district building (one per built slot), around the patch center. */
+  | 'building'
+  /** A perimeter wall segment near the patch edge. */
+  | 'wall';
 /** What a unit does with AP it didn't spend and when things change mid-round. */
 export type BattleStance = 'overwatch' | 'hold' | 'advance' | 'retreat';
 
@@ -251,6 +261,24 @@ export interface BattleField {
   cells: (BattleCell | null)[];
   /** patches[0] is the defended tile, then its map neighbors in ring order. */
   patches: BattlePatch[];
+  /** Hex traits from district upgrades (data/battlefield.ts). Missing = none. */
+  traits?: BattleTrait[];
+}
+
+/**
+ * A hex trait: a property of a patch's cells that works by itself. `turret`: an enemy of
+ * `owner` that moves into a cell of `patch` takes one automatic shot of strength `attack`, at
+ * most once per round per turret.
+ */
+export interface BattleTrait {
+  /** `turret-<mapCell>-<upgrade slot>`; shown as the shooter in `hit` events. */
+  id: string;
+  kind: 'turret';
+  owner: Owner;
+  patch: number;
+  /** Where the turret is drawn (the patch center). */
+  cell: BattleCellId;
+  attack: number;
 }
 
 export interface BattleUnit {

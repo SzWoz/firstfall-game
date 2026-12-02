@@ -58,6 +58,20 @@ export function hexesInRange(center: Axial, radius: number): Axial[] {
   return out;
 }
 
+/** The hexes exactly `radius` away from `center`, walking the ring from `center + HEX_DIRS[4] * radius`. */
+export function hexRing(center: Axial, radius: number): Axial[] {
+  if (radius <= 0) return [{ q: center.q, r: center.r }];
+  const out: Axial[] = [];
+  let h = hexAdd(center, hexScale(HEX_DIRS[4] as Axial, radius));
+  for (let i = 0; i < 6; i++) {
+    for (let j = 0; j < radius; j++) {
+      out.push(h);
+      h = hexAdd(h, HEX_DIRS[i] as Axial);
+    }
+  }
+  return out;
+}
+
 /** Nearest integer to num / den (den > 0), halves rounded up. */
 function divRound(num: number, den: number): number {
   return Math.floor((2 * num + den) / (2 * den));
