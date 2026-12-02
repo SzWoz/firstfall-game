@@ -5,8 +5,15 @@
 import type { GameAction } from '@firstfall/sim/actions';
 import { BUILDING_IDS } from '@firstfall/sim/data/buildings';
 import { DISTRICT_IDS } from '@firstfall/sim/data/districts';
+import { UPGRADE_IDS } from '@firstfall/sim/data/upgrades';
 import { UNITS } from '@firstfall/sim/data/units';
-import type { BuildingId, DistrictId, GameState, UnitTypeId } from '@firstfall/sim/types';
+import type {
+  BuildingId,
+  DistrictId,
+  GameState,
+  UnitTypeId,
+  UpgradeId,
+} from '@firstfall/sim/types';
 import { z } from 'zod';
 
 const UNIT_TYPE_IDS = Object.keys(UNITS) as [UnitTypeId, ...UnitTypeId[]];
@@ -28,6 +35,14 @@ export const GameActionSchema = z.discriminatedUnion('type', [
     at: CellIdSchema,
     slot: z.number().int().min(0).max(15),
     building: z.enum(BUILDING_IDS as [BuildingId, ...BuildingId[]]),
+  }),
+  z.object({ type: z.literal('upgradeDistrict'), planetId: id, at: CellIdSchema }),
+  z.object({
+    type: z.literal('buildUpgrade'),
+    planetId: id,
+    at: CellIdSchema,
+    slot: z.number().int().min(0).max(15),
+    upgrade: z.enum(UPGRADE_IDS as [UpgradeId, ...UpgradeId[]]),
   }),
   z.object({ type: z.literal('trainUnit'), cityId: id, unit: z.enum(UNIT_TYPE_IDS) }),
   z.object({ type: z.literal('moveUnit'), unitId: id, to: CellIdSchema }),

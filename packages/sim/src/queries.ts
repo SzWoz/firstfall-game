@@ -2,7 +2,8 @@
 import { BALANCE } from './data/balance';
 import { BUILDINGS } from './data/buildings';
 import { RESOURCE_IDS, emptyResources } from './data/resources';
-import { DISTRICTS } from './data/districts';
+import { DISTRICTS, maxDistrictLevel } from './data/districts';
+import { UPGRADES } from './data/upgrades';
 import { TERRAIN } from './data/terrain';
 import { cellNeighbors, getGrid, type CellId, type SphereGrid } from './grid';
 import type {
@@ -14,6 +15,7 @@ import type {
   Resources,
   Tile,
   Unit,
+  UpgradeId,
 } from './types';
 
 export function getPlanet(state: GameState, planetId: string): Planet | undefined {
@@ -112,6 +114,28 @@ export function districtSlots(tile: Tile): (BuildingId | null)[] {
   return out;
 }
 
+/** A district's level (1 when unset; 0 for a tile without a district). */
+export function districtLevel(tile: Tile): number {
+  if (!tile.district) return 0;
+  const max = maxDistrictLevel(DISTRICTS[tile.district]);
+  return Math.min(max, Math.max(1, Math.floor(tile.level ?? 1)));
+}
+
+/** The district's upgrade slots, one per level above 1 (null = empty). */
+export function districtUpgrades(tile: Tile): (UpgradeId | null)[] {
+  const n = Math.max(0, districtLevel(tile) - 1);
+  const out: (UpgradeId | null)[] = [];
+  for (let i = 0; i < n; i++) out.push(tile.upgrades?.[i] ?? null);
+  return out;
+}
+
+/** Defense bonus of a tile for the unit standing on it: terrain plus district upgrades. */
+export function tileDefenseBonus(tile: Tile): number {
+  let bonus = TERRAIN[tile.terrain].defenseBonus;
+  for (const u of districtUpgrades(tile)) if (u) bonus += UPGRADES[u].defense;
+  return bonus;
+}
+
 export function playerUnitCap(state: GameState): number {
   let cap = BALANCE.baseUnitCap;
   for (const city of state.cities) {
@@ -121,6 +145,7 @@ export function playerUnitCap(state: GameState): number {
       if (!t.district) continue;
       cap += DISTRICTS[t.district].unitCap;
       for (const b of districtSlots(t)) if (b) cap += BUILDINGS[b].unitCap;
+      for (const u of districtUpgrades(t)) if (u) cap += UPGRADES[u].unitCap;
     }
   }
   return cap;

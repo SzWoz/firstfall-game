@@ -31,6 +31,16 @@ export interface DistrictDef {
   enablesUnits: UnitTypeId[];
   /** Building slots inside the district (see data/buildings.ts). */
   slots: number;
+  /**
+   * Cost of each level-up: entry 0 takes the district from level 1 to 2, and so on. The max
+   * level is `levelCosts.length + 1`; every level above 1 adds an upgrade slot.
+   */
+  levelCosts: Partial<Resources>[];
+}
+
+/** Highest level a district of this type can reach. */
+export function maxDistrictLevel(def: DistrictDef): number {
+  return def.levelCosts.length + 1;
 }
 
 export const DISTRICTS: Record<DistrictId, DistrictDef> = {
@@ -48,6 +58,7 @@ export const DISTRICTS: Record<DistrictId, DistrictDef> = {
     unitCap: 2,
     enablesUnits: [],
     slots: 3,
+    levelCosts: [{ materials: 20 }, { materials: 30, alloys: 6 }],
   },
   farm: {
     id: 'farm',
@@ -60,6 +71,7 @@ export const DISTRICTS: Record<DistrictId, DistrictDef> = {
     unitCap: 0,
     enablesUnits: [],
     slots: 3,
+    levelCosts: [{ materials: 20 }, { materials: 30, alloys: 6 }],
   },
   mine: {
     id: 'mine',
@@ -72,6 +84,7 @@ export const DISTRICTS: Record<DistrictId, DistrictDef> = {
     unitCap: 0,
     enablesUnits: [],
     slots: 3,
+    levelCosts: [{ materials: 20 }, { materials: 30, alloys: 6 }],
   },
   barracks: {
     id: 'barracks',
@@ -84,6 +97,7 @@ export const DISTRICTS: Record<DistrictId, DistrictDef> = {
     unitCap: 0,
     enablesUnits: ['marine'],
     slots: 3,
+    levelCosts: [{ materials: 20 }, { materials: 30, alloys: 6 }],
   },
 };
 

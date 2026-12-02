@@ -1,20 +1,23 @@
-import { BUILDINGS } from '@firstfall/sim/data/buildings';
-import { DISTRICTS } from '@firstfall/sim/data/districts';
 import { BALANCE } from '@firstfall/sim/data/balance';
-import { districtSlots } from '@firstfall/sim/queries';
+import { districtLevel, districtSlots, districtUpgrades } from '@firstfall/sim/queries';
 import { Quaternion, Vector3 } from 'three';
-import type { BuildingId, City, PlanetMap, Tile } from '@firstfall/sim/types';
+import type { City, PlanetMap, Tile } from '@firstfall/sim/types';
 import type { DistrictView } from '../store/gameStore';
 import { cellAnchor } from './planet/geometry';
-import {
-  DISTRICT_PLATE_HEIGHT,
-  DISTRICT_PLATE_RADIUS,
-  modelScale,
-  slotOffset,
-} from './planet/placement';
+import { modelScale, slotOffset } from './planet/placement';
+import { hash01 } from './planet/scatter';
+import { buildingModel } from './models/buildings';
+import { districtModel } from './models/districts';
+import { gapAngles } from './models/kit';
+import { DEFAULT_PALETTE, type ModelPalette } from './models/palette';
+import { upgradeModel } from './models/upgrades';
+import { Model, ModelClock } from './models/Model';
 import type { PlanetSurface } from './planet/surface';
 
 const noRaycast = () => null;
+
+/** The colors the player's structures are painted in (one place; later from the faction). */
+const PALETTE: ModelPalette = DEFAULT_PALETTE;
 
 const tmpNorth = new Vector3();
 const tmpInv = new Quaternion();
@@ -31,35 +34,6 @@ function northYaw(position: Vector3, quaternion: Quaternion): number {
   return Math.atan2(-tmpNorth.x, -tmpNorth.z);
 }
 
-/** Basic geometry per building (model units); a new building won't compile without a look. */
-const BUILDING_LOOK: Record<
-  BuildingId,
-  { shape: 'box' | 'cylinder' | 'cone'; size: number; height: number }
-> = {
-  housingBlock: { shape: 'box', size: 0.3, height: 0.5 },
-  solarArray: { shape: 'box', size: 0.36, height: 0.06 },
-  irrigation: { shape: 'cylinder', size: 0.17, height: 0.14 },
-  hydroponics: { shape: 'box', size: 0.32, height: 0.22 },
-  oreExtractor: { shape: 'cone', size: 0.18, height: 0.42 },
-  smelter: { shape: 'cylinder', size: 0.14, height: 0.55 },
-  drillYard: { shape: 'box', size: 0.36, height: 0.12 },
-};
-
-function BuildingMesh({ building }: { building: BuildingId }) {
-  const look = BUILDING_LOOK[building];
-  const color = BUILDINGS[building].color;
-  return (
-    <mesh position={[0, look.height / 2, 0]} raycast={noRaycast}>
-      {look.shape === 'box' && <boxGeometry args={[look.size, look.height, look.size]} />}
-      {look.shape === 'cylinder' && (
-        <cylinderGeometry args={[look.size, look.size, look.height, 10]} />
-      )}
-      {look.shape === 'cone' && <coneGeometry args={[look.size, look.height, 6]} />}
-      <meshStandardMaterial color={color} flatShading />
-    </mesh>
-  );
-}
-
 /** A district plate with its buildings; empty slots show as pads while the district is open. */
 function DistrictBody({
   tile,
@@ -74,38 +48,57 @@ function DistrictBody({
 }) {
   if (!tile.district) return null;
   const slots = districtSlots(tile);
+  const level = districtLevel(tile);
+  const gaps = gapAngles(slots.length);
   return (
     <group rotation={[0, yaw, 0]}>
-      <mesh position={[0, DISTRICT_PLATE_HEIGHT / 2, 0]} raycast={noRaycast}>
-        <cylinderGeometry
-          args={[DISTRICT_PLATE_RADIUS, DISTRICT_PLATE_RADIUS * 1.05, DISTRICT_PLATE_HEIGHT, 24]}
-        />
-        <meshStandardMaterial color={DISTRICTS[tile.district].color} flatShading />
-      </mesh>
-      {slots.map((b, i) => (
-        <group key={i} position={slotOffset(i, slots.length)}>
-          {b ? (
-            <BuildingMesh building={b} />
-          ) : (
-            open && (
-              <mesh position={[0, 0.01, 0]} raycast={noRaycast}>
-                <cylinderGeometry args={[0.2, 0.2, 0.02, 6]} />
-                <meshBasicMaterial
-                  color={slot === i ? '#facc15' : '#ffffff'}
-                  transparent
-                  opacity={slot === i ? 0.9 : 0.45}
+      <Model
+        spec={districtModel(tile.district, slots.length, level, PALETTE)}
+        seed={hash01(tile.cell, 0, 71)}
+      />
+      {districtUpgrades(tile).map(
+        (u, i) =>
+          u && (
+            <Model
+              key={`u${i}`}
+              spec={upgradeModel(u, gaps[i % gaps.length]!, PALETTE)}
+              seed={hash01(tile.cell, i + 20, 71)}
+            />
+          ),
+      )}
+      {slots.map((b, i) => {
+        const at = slotOffset(i, slots.length);
+        return (
+          <group key={i} position={at}>
+            {b ? (
+              // Buildings face the district's center (their model front is +z).
+              <group rotation={[0, Math.atan2(-at[0], -at[2]), 0]}>
+                <Model
+                  spec={buildingModel(b, level, PALETTE)}
+                  seed={hash01(tile.cell, i + 1, 71)}
                 />
+              </group>
+            ) : (
+              open && (
+                <mesh position={[0, 0.01, 0]} raycast={noRaycast}>
+                  <cylinderGeometry args={[0.2, 0.2, 0.02, 6]} />
+                  <meshBasicMaterial
+                    color={slot === i ? '#facc15' : '#ffffff'}
+                    transparent
+                    opacity={slot === i ? 0.9 : 0.45}
+                  />
+                </mesh>
+              )
+            )}
+            {open && b && slot === i && (
+              <mesh position={[0, 0.01, 0]} rotation={[-Math.PI / 2, 0, 0]} raycast={noRaycast}>
+                <ringGeometry args={[0.2, 0.25, 24]} />
+                <meshBasicMaterial color="#facc15" />
               </mesh>
-            )
-          )}
-          {open && b && slot === i && (
-            <mesh position={[0, 0.01, 0]} rotation={[-Math.PI / 2, 0, 0]} raycast={noRaycast}>
-              <ringGeometry args={[0.2, 0.25, 24]} />
-              <meshBasicMaterial color="#facc15" />
-            </mesh>
-          )}
-        </group>
-      ))}
+            )}
+          </group>
+        );
+      })}
     </group>
   );
 }
@@ -123,6 +116,7 @@ export function Structures({ surface, map, cities, districtView }: Props) {
   const scale = modelScale(surface.cellSpacing);
   return (
     <group>
+      <ModelClock />
       {map.tiles.map((t) => {
         const isCity = cities.some((c) => c.pos === t.cell);
         if (!isCity && !t.district && !t.nest) return null;

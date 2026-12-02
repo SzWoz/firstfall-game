@@ -1,13 +1,14 @@
 /**
  * Turn-based combat. Damage = attack^2 / (attack + defense) * scale, rounded, plus a seeded
- * roll of -1..+1, minimum 1. Defense includes the terrain bonus of the defender's tile.
+ * roll of -1..+1, minimum 1. Defense includes the defender's tile bonus (terrain and district
+ * upgrades such as walls).
  * Surviving units counterattack once.
  */
 import { BALANCE } from './data/balance';
-import { TERRAIN } from './data/terrain';
 import { UNITS } from './data/units';
 import { pushLog } from './draft';
-import { getMap } from './queries';
+import { UPGRADES } from './data/upgrades';
+import { districtUpgrades, getMap, neighborsOf, tileDefenseBonus } from './queries';
 import { randomInt, type RngHolder } from './rng';
 import type { GameState, Tile, Unit } from './types';
 
@@ -22,7 +23,7 @@ export function rollDamage(rng: RngHolder, attack: number, defense: number): num
 
 export function unitDefense(state: GameState, unit: Unit): number {
   const tile = getMap(state, unit.planetId)?.tiles[unit.pos];
-  return UNITS[unit.type].defense + (tile ? TERRAIN[tile.terrain].defenseBonus : 0);
+  return UNITS[unit.type].defense + (tile ? tileDefenseBonus(tile) : 0);
 }
 
 export interface AttackOutcome {
@@ -105,4 +106,35 @@ export function resolveNestAttack(
     targetDestroyed: destroyed,
     attackerDestroyed: false,
   };
+}
+
+/**
+ * Mutates the draft: every district turret fires once at the weakest fauna unit on or next to
+ * its tile (lowest hp, then id), in (planet, cell, slot) order. Turrets take no damage.
+ */
+export function runTurrets(draft: GameState): void {
+  for (const planet of draft.system.planets) {
+    const map = planet.map;
+    if (!map) continue;
+    for (const tile of map.tiles) {
+      if (!tile.district || !tile.ownerCityId) continue;
+      for (const up of districtUpgrades(tile)) {
+        const attack = up ? UPGRADES[up].turretAttack : 0;
+        if (attack <= 0) continue;
+        const reach = new Set([tile.cell, ...neighborsOf(map, tile.cell)]);
+        const target = Object.values(draft.units)
+          .filter((u) => u.owner === 'fauna' && u.planetId === planet.id && reach.has(u.pos))
+          .sort((a, b) => a.hp - b.hp || a.id.localeCompare(b.id, 'en', { numeric: true }))[0];
+        if (!target) continue;
+        const damage = rollDamage(draft, attack, unitDefense(draft, target));
+        target.hp -= damage;
+        if (target.hp <= 0) {
+          delete draft.units[target.id];
+          pushLog(draft, `A defense turret destroys a ${unitLabel(target)}.`);
+        } else {
+          pushLog(draft, `A defense turret hits a ${unitLabel(target)} for ${damage}.`);
+        }
+      }
+    }
+  }
 }

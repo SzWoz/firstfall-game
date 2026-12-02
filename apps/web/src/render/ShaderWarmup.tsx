@@ -58,7 +58,14 @@ const WARMUP_FRAMES = 2;
  * first frames after mounting, then removes itself. `view` names the view's lighting setup.
  * Visual only.
  */
-export function ShaderWarmup({ view }: { view: string }) {
+export function ShaderWarmup({
+  view,
+  extra,
+}: {
+  view: string;
+  /** More materials this view uses (meshes, and one points material). */
+  extra?: { meshes: Material[]; points?: Material };
+}) {
   const [on, setOn] = useState(true);
   const frames = useRef(0);
   useFrame(() => {
@@ -68,7 +75,7 @@ export function ShaderWarmup({ view }: { view: string }) {
   const set = (WARM[view] ??= warmMaterials());
   return (
     <group dispose={null}>
-      {set.meshes.map((m) => (
+      {[...set.meshes, ...(extra?.meshes ?? [])].map((m) => (
         <mesh
           key={m.uuid}
           geometry={POINT}
@@ -77,6 +84,14 @@ export function ShaderWarmup({ view }: { view: string }) {
           raycast={() => null}
         />
       ))}
+      {extra?.points && (
+        <points
+          geometry={POINT}
+          material={extra.points}
+          frustumCulled={false}
+          raycast={() => null}
+        />
+      )}
       <sprite material={set.sprite} scale={0} frustumCulled={false} raycast={() => null} />
     </group>
   );
