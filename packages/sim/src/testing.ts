@@ -7,7 +7,7 @@ import {
   getGrid,
   type CellId,
 } from './grid';
-import type { GameState, TerrainId, Tile, Unit, UnitTypeId } from './types';
+import type { GameState, Resources, TerrainId, Tile, Unit, UnitTypeId } from './types';
 import { UNITS } from './data/units';
 
 export const TEST_PLANET = 'planet-test';
@@ -26,11 +26,10 @@ export function makeTestState(opts: { frequency?: number; seed?: number } = {}):
   const cityPos = cellAtDirection(grid, 0.3, 0.05, 1);
   (tiles[cityPos] as Tile).ownerCityId = TEST_CITY;
   return {
-    version: 3,
+    version: 4,
     seed: 'test',
     rngState: opts.seed ?? 1234,
     turn: 1,
-    resources: { food: 50, materials: 100, energy: 50 },
     system: {
       starName: 'Test',
       starColor: '#fff',
@@ -50,7 +49,15 @@ export function makeTestState(opts: { frequency?: number; seed?: number } = {}):
       ],
     },
     startPlanetId: TEST_PLANET,
-    cities: [{ id: TEST_CITY, name: 'Testopolis', planetId: TEST_PLANET, pos: cityPos }],
+    cities: [
+      {
+        id: TEST_CITY,
+        name: 'Testopolis',
+        planetId: TEST_PLANET,
+        pos: cityPos,
+        stock: { food: 50, materials: 100, energy: 50, ore: 0, alloys: 0 },
+      },
+    ],
     units: {},
     nextId: 1,
     milestones: { firstNestDestroyed: false },
@@ -141,4 +148,16 @@ export function tileAt(state: GameState, at: CellId): Tile {
   const t = state.system.planets[0]?.map?.tiles[at];
   if (!t) throw new Error('tileAt: no tile');
   return t;
+}
+
+/** The test city's stock (a live reference: assign to its fields to set up a test). */
+export function stockOf(state: GameState, cityId = TEST_CITY): Resources {
+  const city = state.cities.find((c) => c.id === cityId);
+  if (!city) throw new Error(`No city ${cityId}`);
+  return city.stock;
+}
+
+export function setStock(state: GameState, stock: Partial<Resources>, cityId = TEST_CITY): void {
+  const s = stockOf(state, cityId);
+  for (const k of Object.keys(s) as (keyof Resources)[]) s[k] = stock[k] ?? 0;
 }

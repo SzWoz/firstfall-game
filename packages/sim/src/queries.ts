@@ -1,11 +1,20 @@
 /** Read-only helpers over GameState. Shared by sim logic, render and UI. */
 import { BALANCE } from './data/balance';
+import { BUILDINGS } from './data/buildings';
+import { RESOURCE_IDS, emptyResources } from './data/resources';
 import { DISTRICTS } from './data/districts';
 import { TERRAIN } from './data/terrain';
-import { UNITS } from './data/units';
-import { districtYield } from './tileStats';
 import { cellNeighbors, getGrid, type CellId, type SphereGrid } from './grid';
-import type { City, GameState, Planet, PlanetMap, Resources, Tile, Unit } from './types';
+import type {
+  BuildingId,
+  City,
+  GameState,
+  Planet,
+  PlanetMap,
+  Resources,
+  Tile,
+  Unit,
+} from './types';
 
 export function getPlanet(state: GameState, planetId: string): Planet | undefined {
   return state.system.planets.find((p) => p.id === planetId);
@@ -82,36 +91,25 @@ export function cityForBuild(state: GameState, planetId: string): City | undefin
 }
 
 export function addResources(a: Resources, b: Partial<Resources>, sign = 1): Resources {
-  return {
-    food: a.food + sign * (b.food ?? 0),
-    materials: a.materials + sign * (b.materials ?? 0),
-    energy: a.energy + sign * (b.energy ?? 0),
-  };
+  const out = emptyResources();
+  for (const k of RESOURCE_IDS) out[k] = a[k] + sign * (b[k] ?? 0);
+  return out;
 }
 
 export function canAfford(have: Resources, cost: Partial<Resources>): boolean {
-  return (
-    have.food >= (cost.food ?? 0) &&
-    have.materials >= (cost.materials ?? 0) &&
-    have.energy >= (cost.energy ?? 0)
-  );
+  return RESOURCE_IDS.every((k) => have[k] >= (cost[k] ?? 0));
 }
 
-/** Net per-turn change of resources: city centers + districts (with tile stat bonuses) - unit upkeep. */
-export function computeIncome(state: GameState): Resources {
-  let income: Resources = { food: 0, materials: 0, energy: 0 };
-  for (const city of state.cities) {
-    income = addResources(income, BALANCE.cityCenterIncome);
-    const map = getMap(state, city.planetId);
-    if (!map) continue;
-    for (const t of ownedTiles(map, city.id)) {
-      if (t.district) income = addResources(income, districtYield(map, t.cell, t.district));
-    }
-  }
-  for (const u of Object.values(state.units)) {
-    if (u.owner === 'player') income.food -= UNITS[u.type].upkeepFood;
-  }
-  return income;
+/**
+ * The building in every slot of a district tile (null = empty), always `DistrictDef.slots` long.
+ * Empty for tiles without a district.
+ */
+export function districtSlots(tile: Tile): (BuildingId | null)[] {
+  if (!tile.district) return [];
+  const n = DISTRICTS[tile.district].slots;
+  const out: (BuildingId | null)[] = [];
+  for (let i = 0; i < n; i++) out.push(tile.buildings?.[i] ?? null);
+  return out;
 }
 
 export function playerUnitCap(state: GameState): number {
@@ -120,7 +118,9 @@ export function playerUnitCap(state: GameState): number {
     const map = getMap(state, city.planetId);
     if (!map) continue;
     for (const t of ownedTiles(map, city.id)) {
-      if (t.district) cap += DISTRICTS[t.district].unitCap;
+      if (!t.district) continue;
+      cap += DISTRICTS[t.district].unitCap;
+      for (const b of districtSlots(t)) if (b) cap += BUILDINGS[b].unitCap;
     }
   }
   return cap;

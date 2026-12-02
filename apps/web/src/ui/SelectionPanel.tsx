@@ -4,7 +4,13 @@ import { FEATURES } from '@firstfall/sim/data/features';
 import { TERRAIN } from '@firstfall/sim/data/terrain';
 import { UNITS } from '@firstfall/sim/data/units';
 import { buildDistrictError } from '@firstfall/sim/commands';
-import { getCity, getMap, playerUnitCap, playerUnitCount } from '@firstfall/sim/queries';
+import {
+  districtSlots,
+  getCity,
+  getMap,
+  playerUnitCap,
+  playerUnitCount,
+} from '@firstfall/sim/queries';
 import {
   districtStatBonus,
   districtYield,
@@ -116,6 +122,7 @@ export function SelectionPanel() {
   const planetId = useGameStore((s) => s.activePlanetId);
   const selection = useGameStore((s) => s.selection);
   const dispatch = useGameStore((s) => s.dispatch);
+  const openDistrict = useGameStore((s) => s.openDistrict);
   if (!game || !planetId || !selection) return null;
   const map = getMap(game, planetId);
   if (!map) return null;
@@ -166,6 +173,11 @@ export function SelectionPanel() {
       </div>
       <div>Terrain: {TERRAIN[tile.terrain].name}</div>
       <TileYields game={game} planetId={planetId} map={map} cell={tile.cell} />
+      {tile.district && city && (
+        <button className="primary" onClick={() => openDistrict(tile.cell)}>
+          Build ({districtSlots(tile).filter(Boolean).length}/{districtSlots(tile).length} slots)
+        </button>
+      )}
       {tile.nest && (
         <div>
           Nest integrity {tile.nest.hp}/{BALANCE.nestMaxHp}

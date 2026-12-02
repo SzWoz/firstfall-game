@@ -1,5 +1,6 @@
 /** Hostile fauna: spawning from nests and per-turn AI. All functions mutate a draft. */
 import { BALANCE } from './data/balance';
+import { RESOURCE_IDS } from './data/resources';
 import { TERRAIN } from './data/terrain';
 import { UNITS } from './data/units';
 import { resolveUnitAttack } from './combat';
@@ -8,7 +9,7 @@ import { cellDistance, type CellId } from './grid';
 import { occupiedTiles, reconstructPath, searchPaths } from './movement';
 import { getMap, gridOf, isPassable, neighborsOf, unitAt } from './queries';
 import { randomPick } from './rng';
-import type { GameState, Planet, PlanetMap, Unit } from './types';
+import type { GameState, Planet, PlanetMap, Resources, Unit } from './types';
 
 type Target =
   { kind: 'unit'; unitId: string; pos: CellId } | { kind: 'city'; cityId: string; pos: CellId };
@@ -75,13 +76,12 @@ function strike(draft: GameState, unit: Unit, target: Target): void {
     if (draft.units[target.unitId]) resolveUnitAttack(draft, unit.id, target.unitId);
     return;
   }
-  const loss = BALANCE.raidLoss;
-  draft.resources = {
-    food: Math.max(0, draft.resources.food - loss.food),
-    materials: Math.max(0, draft.resources.materials - loss.materials),
-    energy: Math.max(0, draft.resources.energy - loss.energy),
-  };
+  // A raid hits only the raided city's own warehouse, not the rest of its network.
   const city = draft.cities.find((c) => c.id === target.cityId);
+  if (city) {
+    const loss: Partial<Resources> = BALANCE.raidLoss;
+    for (const k of RESOURCE_IDS) city.stock[k] = Math.max(0, city.stock[k] - (loss[k] ?? 0));
+  }
   pushLog(draft, `${UNITS[unit.type].name} raids ${city?.name ?? 'the city'}! Supplies lost.`);
 }
 

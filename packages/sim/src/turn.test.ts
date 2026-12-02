@@ -5,7 +5,8 @@ import { UNITS } from './data/units';
 import { applyCommand } from './commands';
 import type { CellId } from './grid';
 import { createNewGame } from './newGame';
-import { computeIncome, formatYear } from './queries';
+import { computeIncome } from './economy';
+import { formatYear } from './queries';
 import {
   TEST_PLANET,
   addUnit,
@@ -16,6 +17,8 @@ import {
   neighbors,
   setTerrain,
   tileAt,
+  setStock,
+  stockOf,
 } from './testing';
 import { districtYield } from './tileStats';
 import { endTurn } from './turn';
@@ -37,10 +40,11 @@ describe('endTurn', () => {
   it('adds city center income', () => {
     const s = makeTestState();
     const next = endTurn(s);
-    expect(next.resources).toEqual({
-      food: s.resources.food + BALANCE.cityCenterIncome.food,
-      materials: s.resources.materials + BALANCE.cityCenterIncome.materials,
-      energy: s.resources.energy + BALANCE.cityCenterIncome.energy,
+    expect(stockOf(next)).toEqual({
+      ...stockOf(s),
+      food: stockOf(s).food + BALANCE.cityCenterIncome.food,
+      materials: stockOf(s).materials + BALANCE.cityCenterIncome.materials,
+      energy: stockOf(s).energy + BALANCE.cityCenterIncome.energy,
     });
   });
 
@@ -78,11 +82,13 @@ describe('endTurn', () => {
       food: BALANCE.cityCenterIncome.food + (farm.food ?? 0) - UNITS.marine.upkeepFood,
       materials: BALANCE.cityCenterIncome.materials + (mine.materials ?? 0),
       energy: BALANCE.cityCenterIncome.energy + (habitat.energy ?? 0),
+      ore: 0,
+      alloys: 0,
     });
     const next = endTurn(s);
-    expect(next.resources.food).toBe(s.resources.food + income.food);
-    expect(next.resources.materials).toBe(s.resources.materials + income.materials);
-    expect(next.resources.energy).toBe(s.resources.energy + income.energy);
+    expect(stockOf(next).food).toBe(stockOf(s).food + income.food);
+    expect(stockOf(next).materials).toBe(stockOf(s).materials + income.materials);
+    expect(stockOf(next).energy).toBe(stockOf(s).energy + income.energy);
   });
 
   it('a farm on a river tile earns more food than one without', () => {
@@ -104,10 +110,10 @@ describe('endTurn', () => {
 
   it('clamps food at zero during a shortage', () => {
     const s = makeTestState();
-    s.resources.food = 0;
+    stockOf(s).food = 0;
     for (let i = 0; i < 5; i++) addUnit(s, 'marine', nb(s, cityPos(s), i));
     expect(computeIncome(s).food).toBeLessThan(0);
-    expect(endTurn(s).resources.food).toBe(0);
+    expect(stockOf(endTurn(s)).food).toBe(0);
   });
 
   it('refreshes player units', () => {
@@ -145,15 +151,15 @@ describe('endTurn', () => {
     let s = makeTestState();
     const c = addUnit(s, 'crawler', line(s, cityPos(s), 3)[3] as CellId);
     const startDist = distance(s, c.pos, cityPos(s));
-    s.resources = { food: 30, materials: 30, energy: 30 };
+    setStock(s, { food: 30, materials: 30, energy: 30 });
     s = endTurn(s);
     const moved = s.units[c.id];
     expect(moved).toBeDefined();
     expect(distance(s, moved?.pos ?? c.pos, cityPos(s))).toBeLessThan(startDist);
     // Adjacent now: next turn it raids.
-    const before = s.resources;
+    const before = stockOf(s);
     s = endTurn(s);
-    expect(s.resources.food).toBeLessThan(before.food + BALANCE.cityCenterIncome.food);
+    expect(stockOf(s).food).toBeLessThan(before.food + BALANCE.cityCenterIncome.food);
     expect(s.log.some((l) => l.text.includes('raids'))).toBe(true);
   });
 

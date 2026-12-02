@@ -132,11 +132,12 @@ packages/sim/src/
   noise.ts      seeded 3D gradient / fractal / ridged noise (hash-based, also used by render)
   mapgen.ts     star system + planet surface generation (sub-cell sampling, ranges, biomes)
   rivers.ts     river polylines traced on a fine internal lattice (priority flood, flow)
-  newGame.ts    createNewGame(seed), CURRENT_SAVE_VERSION
+  newGame.ts    createNewGame(seed), CURRENT_SAVE_VERSION, migrateSave (old local saves)
   queries.ts    read-only helpers: territory, income, unit cap, lookups, formatYear
   tileStats.ts  derived tile stats (sources, totals) and district yields (+ tileStats.test.ts)
   commands.ts   Command union, applyCommand, buildDistrictError (+ commands.test.ts)
   actions.ts    GameAction, applyAction, replay, replayFromSeed, SIM_VERSION (+ actions.test.ts)
+  economy.ts    city stocks, logistic networks, per-turn production (+ buildings.test.ts)
   movement.ts   Dijkstra pathing, reachableTiles
   combat.ts     damage formula, unit/nest attacks (+ combat.test.ts)
   fauna.ts      fauna AI and nest spawning
@@ -145,8 +146,8 @@ packages/sim/src/
   testing.ts    hand-built fixtures for tests (makeTestState, addUnit, setTerrain, line, neighbors)
   data/         static, typed definitions: terrain.ts, districts.ts, units.ts, balance.ts,
                 planetgen.ts (all planet generator knobs, incl. the planet sizes and features),
-                features.ts (resource features), tileStats.ts (stat defs, terrain base stats,
-                STAT_RULES)
+                features.ts (resource features), resources.ts (resource ids and names), tileStats.ts (stat defs, terrain base stats,
+                STAT_RULES), buildings.ts (buildings that stand in district slots)
 
 packages/protocol/src/index.ts   GameActionSchema, CreateGameBodySchema, PostActionsBodySchema,
                                  GameSummary/GameDetail/PostActionsResponse, ApiError codes
@@ -173,7 +174,8 @@ apps/web/src/
                    Globe.tsx, CellOverlay.tsx, placement.ts, cameraController.ts (planet camera)
   render/terrain/  looks.ts (ground texture sets and variants), textureArrays.ts (packs the photos
                    into two texture arrays for the triplanar splat)
-  ui/              MainMenu (auth, game list, guest), TopBar/ResourceBar, SelectionPanel, DistrictPicker, LogPanel, HUD
+  ui/              MainMenu (auth, game list, guest), TopBar/ResourceBar, SelectionPanel, DistrictPicker,
+                   DistrictView (zoomed-in district: building slots), LogPanel, HUD
 ```
 
 ## API
@@ -192,9 +194,19 @@ Every error body has the `ApiError` shape `{ error, code, failedAt?, seq? }`.
 
 ## Game rules (current slice)
 
-- Resources: food, materials and energy. Income per turn is the city center
-  (`BALANCE.cityCenterIncome`) plus district income (base `income` plus the tile stat bonus, see
-  below), minus unit food upkeep. Shown in the HUD as `(+n)`.
+- Resources (`sim/data/resources.ts`): food, materials, energy, ore (raw) and alloys (refined).
+  There is no global pool: every city has its own `City.stock`. Cities in one **logistic
+  network** share their stocks (`sim/economy.ts`): costs, building inputs and upkeep are drawn
+  from the network (the paying city first, then the others in order), output goes into the
+  producing city's stock, a raid hits only the raided city. Networks are derived, never stored
+  (`logisticNetworks`); with no roads or trade routes yet, every city is its own network. Use
+  `canAffordFrom` / `payFrom` / `networkStock` in rules, never touch one city's stock directly.
+- Production per network (`produce` in economy.ts, the same code for the turn and for the HUD
+  forecast `networkForecast`): (1) city center (`BALANCE.cityCenterIncome`), districts (base
+  `income` plus the tile stat bonus, see below) and buildings without inputs produce; (2)
+  processing buildings run in (city, cell, slot) order if the network has their `input`, else
+  they are idle (`NetworkTurn.idle`); (3) player units eat, paid by their `homeCityId`. The HUD
+  shows the stock and `(+n)` of the network of the city on the planet in view.
 - Tile stats (`sim/tileStats.ts`, never stored): `fertility`, `sunlight`, `minerals`,
   `geothermal`. A land tile's stats are the sum of its terrain's base stats (`TERRAIN_STATS`), every
   matching situational rule (`STAT_RULES`: river floodplain, desert oasis, coast, forest edge,
@@ -209,6 +221,14 @@ Every error body has the `ApiError` shape `{ error, code, failedAt?, seq? }`.
   feature, clustered noise plus terrain/river/neighbor biases scores the eligible land cells and
   the top `density` share gets it; one feature per tile, never on nests, water or the start cell.
   At least one feature that helps a buildable district lies within 3 cells of the start.
+- District buildings (`sim/data/buildings.ts`, plan in `docs/district-buildings.md`): a district
+  is a frame with `DistrictDef.slots` building slots (3 now), stored as `Tile.buildings` (one
+  entry per slot, null = empty; missing = all empty, read it with `districtSlots`). A
+  `BuildingDef` belongs to one district type and has a cost, a per-turn `input` (consumed from
+  the network; empty = always works), `output` and `unitCap`. `buildBuilding { planetId, at, slot, building }` fills an empty slot of
+  one of your districts. The district keeps its own income and stat bonus; buildings add to it. In the client, "Build" in the selection panel opens the district view:
+  the camera flies into the hex (`GlobeCameraController.flyTo`) and `DistrictView` shows the
+  slots; Esc / Back leaves it.
 - Territory = every tile the city owns (center and districts) plus their neighbors. A district can
   be built on any undeveloped tile inside the territory or directly next to it. It costs materials
   and must stand on allowed terrain.
@@ -266,7 +286,7 @@ Every error body has the `ApiError` shape `{ error, code, failedAt?, seq? }`.
 - Fauna: each nest spawns a Crawler every `nestSpawnInterval` turns, up to `maxFaunaPerNest` alive.
   A Crawler hunts player units within `sight`, otherwise raids a city within sight (steals
   resources), otherwise wanders, leashed to its nest.
-- `endTurn` order: income → fauna act → nests spawn → player units refresh → `turn++`.
+- `endTurn` order: production per network → fauna act → nests spawn → player units refresh → `turn++`.
   The year is shown as `FF+<turn>`.
 
 ## How to add a new district type
@@ -293,6 +313,16 @@ Every error body has the `ApiError` shape `{ error, code, failedAt?, seq? }`.
 - A new stat: add it to `TileStatId`, `TILE_STATS` and `emptyStats`, then let some district use it
   in `statYield`.
 - All of these change income or maps: add tests and bump `SIM_VERSION`.
+
+## How to add a new building
+
+1. Add its id to `BuildingId` in `packages/sim/src/types.ts`.
+2. Add a `BuildingDef` to `BUILDINGS` in `packages/sim/src/data/buildings.ts` (district, cost,
+   input, output, unitCap, color, description). The protocol schema reads ids from `BUILDING_IDS`; the
+   district view lists it via `buildingsFor(district)`.
+3. Give it a look in `BUILDING_LOOK` in `apps/web/src/render/Structures.tsx` (a
+   `Record<BuildingId, …>`, so it won't compile without one).
+4. Add tests and bump `SIM_VERSION`.
 
 ## How to add a new unit type
 
@@ -339,3 +369,12 @@ Edit `apps/server/src/db/schema.ts`, run `npm run db:generate`, and commit the g
 - For anything random, assert ranges and determinism (same seed → same result), not exact values.
 - Server tests are integration tests: they run against real Postgres (`firstfall_test`), use
   `app.inject()`, truncate tables before each test, and run files sequentially.
+
+## How to add a new resource
+
+1. Add its id to `ResourceType` in `packages/sim/src/types.ts` and a `ResourceDef` to `RESOURCES`
+   in `sim/data/resources.ts`; extend `emptyResources` and `BALANCE.startingResources` (both are
+   full `Resources`, so they won't compile until you do).
+2. The HUD needs a color class in `CLASS` in `apps/web/src/ui/ResourceBar.tsx` (+ `hud.css`).
+3. Produce or consume it from a building's `output` / `input`. Bump `SIM_VERSION`; a change of
+   the state shape also needs `CURRENT_SAVE_VERSION` and a step in `migrateSave`.

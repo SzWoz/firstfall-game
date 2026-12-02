@@ -3,9 +3,10 @@
  * Runtime validation (zod) lives here, not in @firstfall/sim, so the simulation stays dependency-free.
  */
 import type { GameAction } from '@firstfall/sim/actions';
+import { BUILDING_IDS } from '@firstfall/sim/data/buildings';
 import { DISTRICT_IDS } from '@firstfall/sim/data/districts';
 import { UNITS } from '@firstfall/sim/data/units';
-import type { DistrictId, GameState, UnitTypeId } from '@firstfall/sim/types';
+import type { BuildingId, DistrictId, GameState, UnitTypeId } from '@firstfall/sim/types';
 import { z } from 'zod';
 
 const UNIT_TYPE_IDS = Object.keys(UNITS) as [UnitTypeId, ...UnitTypeId[]];
@@ -20,6 +21,13 @@ export const GameActionSchema = z.discriminatedUnion('type', [
     planetId: id,
     at: CellIdSchema,
     district: z.enum(DISTRICT_IDS as [DistrictId, ...DistrictId[]]),
+  }),
+  z.object({
+    type: z.literal('buildBuilding'),
+    planetId: id,
+    at: CellIdSchema,
+    slot: z.number().int().min(0).max(15),
+    building: z.enum(BUILDING_IDS as [BuildingId, ...BuildingId[]]),
   }),
   z.object({ type: z.literal('trainUnit'), cityId: id, unit: z.enum(UNIT_TYPE_IDS) }),
   z.object({ type: z.literal('moveUnit'), unitId: id, to: CellIdSchema }),

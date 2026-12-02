@@ -5,7 +5,11 @@
 import type { CellId } from './grid';
 import type { RngState } from './rng';
 
-export type ResourceType = 'food' | 'materials' | 'energy';
+/**
+ * Physical goods. Every city keeps its own stock (`City.stock`); cities linked into one logistic
+ * network share their stocks (see economy.ts). Ids and names live in data/resources.ts.
+ */
+export type ResourceType = 'food' | 'materials' | 'energy' | 'ore' | 'alloys';
 export type Resources = Record<ResourceType, number>;
 
 export type TerrainId =
@@ -20,6 +24,15 @@ export type TerrainId =
   | 'swamp'
   | 'alienNest';
 export type DistrictId = 'habitat' | 'farm' | 'mine' | 'barracks';
+/** A building standing in one slot of a district (see data/buildings.ts). */
+export type BuildingId =
+  | 'housingBlock'
+  | 'solarArray'
+  | 'irrigation'
+  | 'hydroponics'
+  | 'oreExtractor'
+  | 'smelter'
+  | 'drillYard';
 /**
  * Something sitting on a tile on top of its terrain (an ore vein, a vent...). Generated with the
  * map; adds to the tile's stats (see data/features.ts and tileStats.ts).
@@ -57,6 +70,11 @@ export interface Tile {
   /** City id owning this tile's city center or district. */
   ownerCityId?: string;
   district?: DistrictId;
+  /**
+   * Buildings in the district's slots, one entry per slot (null = empty). Missing means every
+   * slot is empty. Read it through `districtSlots` (queries.ts).
+   */
+  buildings?: (BuildingId | null)[];
   /** Present only while terrain === 'alienNest'. */
   nest?: NestState;
 }
@@ -123,6 +141,8 @@ export interface City {
   name: string;
   planetId: string;
   pos: CellId;
+  /** This city's warehouse. Spending and upkeep draw on the whole network (economy.ts). */
+  stock: Resources;
 }
 
 export interface Unit {
@@ -136,6 +156,8 @@ export interface Unit {
   hasAttacked: boolean;
   /** Fauna only: key of the nest tile that spawned it. */
   homeNest?: CellId;
+  /** Player units: the city that trained it and pays its upkeep. */
+  homeCityId?: string;
 }
 
 export interface LogEntry {
@@ -148,11 +170,10 @@ export interface Milestones {
 }
 
 export interface GameState {
-  version: 3;
+  version: 4;
   seed: string;
   rngState: RngState;
   turn: number;
-  resources: Resources;
   system: StarSystem;
   startPlanetId: string;
   cities: City[];
