@@ -2,10 +2,18 @@ import { Line, OrbitControls, PerspectiveCamera } from '@react-three/drei';
 import { useFrame, type ThreeEvent } from '@react-three/fiber';
 import { getBattle } from '@firstfall/sim/battle/engage';
 import { fieldCell } from '@firstfall/sim/battle/field';
-import { battleReachable, hitChanceFrom, targetOf } from '@firstfall/sim/battle/query';
+import {
+  abilityCells,
+  abilityReach,
+  battleReachable,
+  battleTrait,
+  hitChanceFrom,
+  targetOf,
+} from '@firstfall/sim/battle/query';
 import { TERRAIN } from '@firstfall/sim/data/terrain';
 import { UNITS } from '@firstfall/sim/data/units';
 import type {
+  BattleAbilityId,
   BattleCellId,
   BattleObstacleId,
   BattleState,
@@ -13,7 +21,7 @@ import type {
   UnitTypeId,
 } from '@firstfall/sim/types';
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Color, Object3D, type Group, type InstancedMesh } from 'three';
+import { Color, DoubleSide, Object3D, type Group, type InstancedMesh } from 'three';
 import { plannedBattle } from '../../store/battle';
 import { useGameStore } from '../../store/gameStore';
 import { CLICK_DRAG_TOLERANCE } from '../input';
@@ -33,6 +41,57 @@ const RIVER_COLOR = '#2f6f99';
 /** Tint of cells covered by a turret trait. */
 const TURRET_TINT = new Color('#f97316');
 const WATER_COLOR = '#1d4e75';
+/** Area marks of side abilities (planned and during playback). */
+const ABILITY_COLOR: Record<BattleAbilityId, string> = {
+  suppressingFire: '#ef4444',
+  sealGates: '#22d3ee',
+  spotting: '#a3e635',
+  supplyDrop: '#facc15',
+};
+
+/** What side abilities show on the field: area marks, and shield doors on sealed gates. */
+function AbilityMarks({
+  battle,
+  uses,
+  opacity,
+}: {
+  battle: BattleState;
+  uses: { ability: BattleAbilityId; cells: BattleCellId[] }[];
+  opacity: number;
+}) {
+  return (
+    <>
+      {uses.map((u, i) =>
+        u.ability === 'sealGates' ? (
+          u.cells.map((c) => {
+            const [x, y, z] = cellPosition(battle.field, c);
+            return (
+              <mesh key={`${i}-${c}`} position={[x, y + 0.6, z]} raycast={() => null}>
+                <cylinderGeometry args={[0.8, 0.8, 1.2, 6, 1, true]} />
+                <meshBasicMaterial
+                  color={ABILITY_COLOR.sealGates}
+                  transparent
+                  opacity={opacity}
+                  depthWrite={false}
+                  side={DoubleSide}
+                  toneMapped={false}
+                />
+              </mesh>
+            );
+          })
+        ) : (
+          <HexMarks
+            key={i}
+            battle={battle}
+            cells={u.cells}
+            color={ABILITY_COLOR[u.ability]}
+            opacity={opacity}
+          />
+        ),
+      )}
+    </>
+  );
+}
 
 function cellColor(battle: BattleState, id: BattleCellId): Color {
   const c = fieldCell(battle.field, id);
@@ -386,8 +445,19 @@ function PlanningLayer({ battle }: { battle: BattleState }) {
         cells.push(s.cell);
     return cells;
   }, [battle, planned, selected]);
+  const aimingTrait = plan?.aiming ? battleTrait(battle, plan.aiming) : undefined;
+  const aimCells = useMemo(
+    () => (aimingTrait ? abilityReach(battle, aimingTrait) : []),
+    [battle, aimingTrait],
+  );
+  const plannedUses = Object.values(plan?.abilities ?? {}).map((u) => ({
+    ability: u.ability,
+    cells: abilityCells(battle, u),
+  }));
   return (
     <>
+      <HexMarks battle={battle} cells={aimCells} color="#f97316" opacity={0.22} />
+      <AbilityMarks battle={battle} uses={plannedUses} opacity={0.45} />
       <HexMarks battle={battle} cells={reach} color="#3b82f6" opacity={0.35} />
       <HexMarks battle={battle} cells={attackable} color="#ef4444" opacity={0.5} />
       <PlanOverlay battle={battle} />
@@ -451,6 +521,7 @@ function PlaybackLayer({
         );
       })}
       <Tracers tracers={sample.tracers} />
+      <AbilityMarks battle={battle} uses={sample.abilities} opacity={0.35} />
     </>
   );
 }
@@ -508,9 +579,11 @@ export function BattleView() {
       {obstacles.map((o) => (
         <Obstacle key={o.id} kind={o.kind} pos={o.pos} />
       ))}
-      {(shown.field.traits ?? []).map((t) => (
-        <Turret key={t.id} pos={cellPosition(shown.field, t.cell)} />
-      ))}
+      {(shown.field.traits ?? [])
+        .filter((t) => t.kind === 'turret')
+        .map((t) => (
+          <Turret key={t.id} pos={cellPosition(shown.field, t.cell)} />
+        ))}
       {sample ? (
         <PlaybackLayer battle={shown} figures={sample.figures} sample={sample} />
       ) : live ? (
@@ -532,6 +605,7 @@ export function BattleView() {
             figures: [],
             tracers: [],
             structures: shown.structures.map((s) => ({ id: s.id, hp: s.hp, alpha: 1 })),
+            abilities: [],
           }}
         />
       )}

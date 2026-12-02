@@ -6,6 +6,7 @@ import { axialOf, fieldCell } from '@firstfall/sim/battle/field';
 import { moveRate } from '@firstfall/sim/battle/resolve';
 import { BALANCE } from '@firstfall/sim/data/balance';
 import type {
+  BattleAbilityId,
   BattleCellId,
   BattleField,
   BattleState,
@@ -68,6 +69,8 @@ export interface PlaybackSample {
   figures: FigureSample[];
   structures: { id: string; hp: number; alpha: number }[];
   tracers: TracerSample[];
+  /** Side abilities acting this round (they last the whole round). */
+  abilities: { ability: BattleAbilityId; cells: BattleCellId[] }[];
 }
 
 export function playbackDuration(pb: BattlePlayback): number {
@@ -87,7 +90,8 @@ export function samplePlayback(pb: BattlePlayback, elapsedTicks: number): Playba
   const span = BALANCE.battleRoundTicks + ROUND_GAP;
   const round = Math.floor(elapsedTicks / span);
   const r = pb.rounds[round];
-  if (!r) return { round: undefined, tick: 0, figures: [], structures: [], tracers: [] };
+  if (!r)
+    return { round: undefined, tick: 0, figures: [], structures: [], tracers: [], abilities: [] };
   const raw = elapsedTicks - round * span;
   const tick = Math.min(BALANCE.battleRoundTicks, raw);
   const field = r.before.field;
@@ -188,7 +192,10 @@ export function samplePlayback(pb: BattlePlayback, elapsedTicks: number): Playba
       died === undefined || tick < died ? 1 : Math.max(0, 1 - (tick - died) / FADE_TICKS);
     return { id: s.id, hp: hpNow.get(s.id) ?? 0, alpha };
   });
-  return { round, tick, figures, structures, tracers };
+  const abilities = r.events.flatMap((e) =>
+    e.type === 'ability' ? [{ ability: e.ability, cells: e.cells }] : [],
+  );
+  return { round, tick, figures, structures, tracers, abilities };
 }
 
 /** The field shown while a playback runs (the round's battle before it). */

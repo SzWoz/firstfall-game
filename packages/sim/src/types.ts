@@ -265,20 +265,30 @@ export interface BattleField {
   traits?: BattleTrait[];
 }
 
+/** A side ability an upgrade gives its owner in battle (data/battlefield.ts `BATTLE_ABILITIES`). */
+export type BattleAbilityId = 'suppressingFire' | 'sealGates' | 'spotting' | 'supplyDrop';
+
 /**
- * A hex trait: a property of a patch's cells that works by itself. `turret`: an enemy of
- * `owner` that moves into a cell of `patch` takes one automatic shot of strength `attack`, at
- * most once per round per turret.
+ * A hex trait: something a district upgrade puts on its patch for the district's owner.
+ * `turret`: an enemy of `owner` that moves into a cell of `patch` takes one automatic shot of
+ * strength `attack`, at most once per round per turret. `wall`: the wall ring's `gates`.
+ * `support`: nothing on the field by itself (boost upgrades). Any trait may give its owner a
+ * side `ability` (used with the round's orders, see `AbilityUse`).
  */
 export interface BattleTrait {
-  /** `turret-<mapCell>-<upgrade slot>`; shown as the shooter in `hit` events. */
+  /** `<kind>-<mapCell>-<upgrade slot>`; shown as the shooter / source in events. */
   id: string;
-  kind: 'turret';
+  kind: 'turret' | 'wall' | 'support';
+  upgrade: UpgradeId;
   owner: Owner;
   patch: number;
-  /** Where the turret is drawn (the patch center). */
+  /** Where the trait is drawn and its abilities are aimed from (the patch center). */
   cell: BattleCellId;
-  attack: number;
+  /** turret: strength of its reaction shot. */
+  attack?: number;
+  /** wall: the gate cells of the ring (open ground). */
+  gates?: BattleCellId[];
+  ability?: BattleAbilityId;
 }
 
 export interface BattleUnit {
@@ -338,6 +348,17 @@ export interface BattleState {
    * units can still move away (then they leave the queue).
    */
   queues: Record<Owner, ReinforcementEntry[]>;
+  /**
+   * Side abilities on cooldown: trait id -> first round (`round` value) it can be used again.
+   * Missing = all ready.
+   */
+  cooldowns?: Record<string, number>;
+  /**
+   * A battle against a fauna army without a nest: its brood burrows in on the swarm's map tile
+   * `at` (its patch), at the level of its home nest `nest`, until `pool` spawns are used up.
+   * `spawned` lists the map units it spawned (they rejoin the army after the battle).
+   */
+  swarm?: { at: CellId; nest?: CellId; pool: number; spawned: string[] };
   /** Set when the battle is over (the battle is then removed from `GameState.battles`). */
   result?: BattleResult;
 }
@@ -355,4 +376,14 @@ export interface UnitOrder {
   unitId: string;
   stance: BattleStance;
   steps: BattleStep[];
+}
+
+/**
+ * One use of a side ability with a round's orders: the trait giving it (`source`, a
+ * `BattleTrait.id` of the ordering side) and, for area abilities, the target cell.
+ */
+export interface AbilityUse {
+  ability: BattleAbilityId;
+  source: string;
+  target?: BattleCellId;
 }

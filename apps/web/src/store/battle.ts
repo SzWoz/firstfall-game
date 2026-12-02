@@ -4,12 +4,13 @@
  * the planned position of a unit after its drafted steps. Nothing here changes the game state.
  */
 import { BALANCE } from '@firstfall/sim/data/balance';
-import { aiOrders } from '@firstfall/sim/battle/ai';
+import { aiAbilities, aiOrders } from '@firstfall/sim/battle/ai';
 import { getBattle, playRound, refreshBattle, stepBattle } from '@firstfall/sim/battle/engage';
 import { stepApCost } from '@firstfall/sim/battle/query';
 import { battleOutcome, type BattleEvent } from '@firstfall/sim/battle/resolve';
 import { cloneState } from '@firstfall/sim/draft';
 import type {
+  AbilityUse,
   BattleCellId,
   BattleResult,
   BattleState,
@@ -33,11 +34,16 @@ export interface BattlePlayback {
   result?: BattleResult;
 }
 
-/** The orders being drafted for the open battle, per unit, and the selected battle unit. */
+/**
+ * The orders being drafted for the open battle, per unit, and the selected battle unit; the
+ * side abilities to use, per source trait, and the trait whose target is being picked.
+ */
 export interface BattlePlan {
   battleId: string;
   selected: string | null;
   orders: Record<string, UnitOrder>;
+  abilities: Record<string, AbilityUse>;
+  aiming: string | null;
 }
 
 /**
@@ -50,6 +56,7 @@ export function previewRounds(
   battleId: string,
   playerOrders: readonly UnitOrder[] | 'auto',
   count: number,
+  playerAbilities: readonly AbilityUse[] = [],
 ): PlaybackRound[] {
   const work = cloneState(game);
   const rounds: PlaybackRound[] = [];
@@ -68,11 +75,13 @@ export function previewRounds(
       });
       break;
     }
-    const player = playerOrders === 'auto' ? aiOrders(battle, 'player') : playerOrders;
-    const { battle: after, events } = stepBattle(probe, battle, player);
+    const auto = playerOrders === 'auto';
+    const player = auto ? aiOrders(battle, 'player') : playerOrders;
+    const abilities = auto ? aiAbilities(battle, 'player') : playerAbilities;
+    const { battle: after, events } = stepBattle(probe, battle, player, abilities);
     rounds.push({ before, after, events });
     if (after.result) break;
-    playRound(work, battleId, playerOrders);
+    playRound(work, battleId, playerOrders, playerAbilities);
   }
   return rounds;
 }

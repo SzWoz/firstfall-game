@@ -1,7 +1,15 @@
 import type { GameSummary } from '@firstfall/protocol';
 import { SIM_VERSION, applyAction, replay, type GameAction } from '@firstfall/sim/actions';
 import { battleOfUnit, getBattle } from '@firstfall/sim/battle/engage';
-import { battlePath, battleReachable, tacticalOf, targetOf } from '@firstfall/sim/battle/query';
+import {
+  abilityTargetError,
+  battlePath,
+  battleReachable,
+  battleTrait,
+  tacticalOf,
+  targetOf,
+} from '@firstfall/sim/battle/query';
+import { BATTLE_ABILITIES } from '@firstfall/sim/data/battlefield';
 import type { Command } from '@firstfall/sim/commands';
 import type { CellId } from '@firstfall/sim/grid';
 import { reachableTiles } from '@firstfall/sim/movement';
@@ -111,6 +119,8 @@ interface GameStore {
   /** Context click on a battle cell: select an own unit, add a move or an attack step. */
   clickBattleCell: (cell: BattleCellId) => void;
   setBattleStance: (unitId: string, stance: BattleStance) => void;
+  /** Plans (or cancels) a side ability; an area ability first waits for a target cell click. */
+  toggleBattleAbility: (traitId: string) => void;
   clearBattleOrders: (unitId?: string) => void;
   submitBattleOrders: () => boolean;
   autoResolveBattle: () => boolean;
@@ -522,7 +532,7 @@ export const useGameStore = create<GameStore>((set, get) => {
     clearSelection: () => {
       const plan = get().battlePlan;
       if (get().view === 'battle') {
-        if (plan) set({ battlePlan: { ...plan, selected: null } });
+        if (plan) set({ battlePlan: { ...plan, selected: null, aiming: null } });
       } else if (get().districtView) set({ districtView: null });
       else set({ selection: null, buildMode: null });
     },
@@ -543,7 +553,9 @@ export const useGameStore = create<GameStore>((set, get) => {
         message: null,
         // Coming back to the same battle keeps the drafted orders and the last playback.
         battlePlan:
-          battlePlan?.battleId === battleId ? battlePlan : { battleId, selected: null, orders: {} },
+          battlePlan?.battleId === battleId
+            ? battlePlan
+            : { battleId, selected: null, orders: {}, abilities: {}, aiming: null },
         battlePlayback: battlePlayback?.battleId === battleId ? battlePlayback : null,
       });
     },
@@ -559,6 +571,25 @@ export const useGameStore = create<GameStore>((set, get) => {
       const { game, battlePlan: plan } = get();
       const battle = game && plan ? getBattle(game, plan.battleId) : undefined;
       if (!battle || !plan) return;
+      if (plan.aiming) {
+        // Picking the target of an area ability.
+        const trait = battleTrait(battle, plan.aiming);
+        if (!trait?.ability) return set({ battlePlan: { ...plan, aiming: null } });
+        const error = abilityTargetError(battle, trait, cell);
+        if (error) return get().showMessage(error, 'info');
+        set({
+          battlePlan: {
+            ...plan,
+            aiming: null,
+            abilities: {
+              ...plan.abilities,
+              [trait.id]: { ability: trait.ability, source: trait.id, target: cell },
+            },
+          },
+          message: null,
+        });
+        return;
+      }
       const occupant = battle.units.find((u) => u.cell === cell);
       const structure = battle.structures.find((s) => s.cell === cell);
       const selected = plan.selected ? battle.units.find((u) => u.id === plan.selected) : undefined;
@@ -602,10 +633,26 @@ export const useGameStore = create<GameStore>((set, get) => {
       set({ battlePlan: { ...plan, orders: { ...plan.orders, [unitId]: { ...order, stance } } } });
     },
 
+    toggleBattleAbility: (traitId) => {
+      const { game, battlePlan: plan } = get();
+      const battle = game && plan ? getBattle(game, plan.battleId) : undefined;
+      const trait = battle && battleTrait(battle, traitId);
+      if (!plan || !trait?.ability) return;
+      const abilities = { ...plan.abilities };
+      if (abilities[traitId] || plan.aiming === traitId) {
+        delete abilities[traitId];
+        return set({ battlePlan: { ...plan, abilities, aiming: null } });
+      }
+      if (BATTLE_ABILITIES[trait.ability].target === 'area')
+        return set({ battlePlan: { ...plan, aiming: traitId, selected: null } });
+      abilities[traitId] = { ability: trait.ability, source: traitId };
+      set({ battlePlan: { ...plan, abilities, aiming: null } });
+    },
+
     clearBattleOrders: (unitId) => {
       const plan = get().battlePlan;
       if (!plan) return;
-      if (!unitId) return set({ battlePlan: { ...plan, orders: {} } });
+      if (!unitId) return set({ battlePlan: { ...plan, orders: {}, abilities: {}, aiming: null } });
       const orders = { ...plan.orders };
       delete orders[unitId];
       set({ battlePlan: { ...plan, orders } });
@@ -618,10 +665,14 @@ export const useGameStore = create<GameStore>((set, get) => {
       const orders = Object.values(plan.orders).filter((o) =>
         battle.units.some((u) => u.id === o.unitId),
       );
-      const rounds = previewRounds(game, battle.id, orders, 1);
-      if (!dispatch({ type: 'battleOrders', battleId: battle.id, orders })) return false;
+      const abilities = Object.values(plan.abilities);
+      const rounds = previewRounds(game, battle.id, orders, 1, abilities);
+      const cmd = abilities.length
+        ? ({ type: 'battleOrders', battleId: battle.id, orders, abilities } as const)
+        : ({ type: 'battleOrders', battleId: battle.id, orders } as const);
+      if (!dispatch(cmd)) return false;
       setPlayback(battle.id, rounds);
-      set({ battlePlan: { ...plan, orders: {} } });
+      set({ battlePlan: { ...plan, orders: {}, abilities: {}, aiming: null } });
       return true;
     },
 
@@ -633,7 +684,7 @@ export const useGameStore = create<GameStore>((set, get) => {
       if (!dispatch({ type: 'battleAutoResolve', battleId: battle.id })) return false;
       setPlayback(battle.id, rounds);
       const plan = get().battlePlan;
-      if (plan) set({ battlePlan: { ...plan, orders: {} } });
+      if (plan) set({ battlePlan: { ...plan, orders: {}, abilities: {}, aiming: null } });
       return true;
     },
 

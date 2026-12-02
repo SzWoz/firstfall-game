@@ -8,8 +8,16 @@ import { BUILDING_IDS } from '@firstfall/sim/data/buildings';
 import { DISTRICT_IDS } from '@firstfall/sim/data/districts';
 import { UPGRADE_IDS } from '@firstfall/sim/data/upgrades';
 import { UNITS } from '@firstfall/sim/data/units';
-import { BATTLE_STANCES, MAX_ORDER_STEPS, MAX_PATH_CELLS } from '@firstfall/sim/battle/query';
+import {
+  BATTLE_STANCES,
+  MAX_ABILITY_USES,
+  MAX_ORDER_STEPS,
+  MAX_PATH_CELLS,
+} from '@firstfall/sim/battle/query';
+import { BATTLE_ABILITY_IDS } from '@firstfall/sim/data/battlefield';
 import type {
+  AbilityUse,
+  BattleAbilityId,
   BattleStep,
   BuildingId,
   DistrictId,
@@ -55,6 +63,17 @@ const battleOrders = z
   .max(BALANCE.battleMaxUnits)
   .refine((o) => new Set(o.map((x) => x.unitId)).size === o.length, 'duplicate unit id');
 
+export const AbilityUseSchema = z.object({
+  ability: z.enum(BATTLE_ABILITY_IDS as [BattleAbilityId, ...BattleAbilityId[]]),
+  source: id,
+  target: BattleCellIdSchema.optional(),
+});
+
+const battleAbilities = z
+  .array(AbilityUseSchema)
+  .max(MAX_ABILITY_USES)
+  .refine((a) => new Set(a.map((x) => x.source)).size === a.length, 'duplicate ability source');
+
 export const GameActionSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('buildDistrict'),
@@ -80,7 +99,12 @@ export const GameActionSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('trainUnit'), cityId: id, unit: z.enum(UNIT_TYPE_IDS) }),
   z.object({ type: z.literal('moveUnits'), unitIds: unitIds, to: CellIdSchema }),
   z.object({ type: z.literal('attack'), unitIds: unitIds, target: CellIdSchema }),
-  z.object({ type: z.literal('battleOrders'), battleId: id, orders: battleOrders }),
+  z.object({
+    type: z.literal('battleOrders'),
+    battleId: id,
+    orders: battleOrders,
+    abilities: battleAbilities.optional(),
+  }),
   z.object({ type: z.literal('battleAutoResolve'), battleId: id }),
   z.object({ type: z.literal('battleRetreat'), battleId: id }),
   z.object({ type: z.literal('endTurn') }),
@@ -93,6 +117,8 @@ const actionSchemaMatchesSim: Exact<Parsed, GameAction> = true;
 void actionSchemaMatchesSim;
 const stepSchemaMatchesSim: Exact<z.output<typeof BattleStepSchema>, BattleStep> = true;
 void stepSchemaMatchesSim;
+const abilitySchemaMatchesSim: Exact<z.output<typeof AbilityUseSchema>, AbilityUse> = true;
+void abilitySchemaMatchesSim;
 
 export const MAX_ACTIONS_PER_REQUEST = 200;
 

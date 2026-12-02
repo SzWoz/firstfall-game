@@ -696,6 +696,20 @@ div.building-card {
   margin-top: 4px;
   color: #cbd5e1;
 }
+.battle-abilities {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 6px 0;
+}
+.battle-abilities button {
+  font-size: 12px;
+  padding: 3px 7px;
+  border-color: #f97316;
+}
+.battle-abilities button.on {
+  background: #c2410c;
+}
 .battle-actions {
   display: flex;
   flex-wrap: wrap;

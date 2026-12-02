@@ -19,14 +19,18 @@
  *   in reach, `overwatch` waits for movers;
  * - a unit on `retreat` that is hit drops its orders and moves (1 AP) to the best covered cell
  *   away from the shooter.
- * After the ticks: AP refill, round counters advance, queued reinforcements enter while their
+ * Before the first tick, side abilities act (aim and AP marks on the units in their area, sealed
+ * gates block movers for the round). After the ticks: AP refill (with ability AP changes), round counters advance, queued reinforcements enter while their
  * side has room, and the end conditions are checked.
  */
 import { BALANCE } from '../data/balance';
+import { BATTLE_ABILITIES } from '../data/battlefield';
 import { UNITS } from '../data/units';
 import { rollDamage } from '../combat';
 import { randomInt } from '../rng';
 import type {
+  AbilityUse,
+  BattleAbilityId,
   BattleCellId,
   BattleResult,
   BattleState,
@@ -45,6 +49,8 @@ import {
   patchCells,
 } from './field';
 import {
+  abilityCells,
+  battleTrait,
   enemyTargets,
   expectedDamage,
   hitChanceFrom,
@@ -76,11 +82,33 @@ export type BattleEvent =
       /** `turret`: a turret trait's automatic shot (`unitId` is the trait id; it always hits). */
       mode: ShotMode | 'melee' | 'turret';
     }
-  | { tick: number; type: 'miss'; unitId: string; target: string; chance: number; mode: ShotMode }
+  | {
+      tick: number;
+      type: 'miss';
+      unitId: string;
+      target: string;
+      chance: number;
+      /** `melee`: a suppressed striker missed. */
+      mode: ShotMode | 'melee';
+    }
   /** A unit or structure (by id) was destroyed. */
   | { tick: number; type: 'death'; id: string; by: string }
   /** A queued reinforcement entered the field. */
   | { tick: number; type: 'enter'; unitId: string; owner: Owner; cell: BattleCellId }
+  /**
+   * A side ability acted (tick 0): `source` is the trait, `cells` the cells it covers (area or
+   * gates), `units` the units it affected.
+   */
+  | {
+      tick: number;
+      type: 'ability';
+      owner: Owner;
+      ability: BattleAbilityId;
+      source: string;
+      target?: BattleCellId;
+      cells: BattleCellId[];
+      units: string[];
+    }
   | { tick: number; type: 'end'; result: BattleResult };
 
 export interface RoundResult {
@@ -176,17 +204,63 @@ export function battleOutcome(battle: BattleState): BattleResult | undefined {
 }
 
 /**
- * Resolves one round. `playerOrders` and `aiOrders` are both sides' orders (validated by the
- * caller, see `battleOrdersError`); units without orders keep their stance and have no steps.
+ * Resolves one round. `playerOrders` and `aiOrders` are both sides' orders and `abilities` both
+ * sides' ability uses (validated by the caller, see `battleOrdersError` and
+ * `battleAbilitiesError`); units without orders keep their stance and have no steps.
  */
 export function resolveRound(
   input: BattleState,
   playerOrders: readonly UnitOrder[],
   aiOrders: readonly UnitOrder[],
+  abilities: readonly AbilityUse[] = [],
 ): RoundResult {
   const battle: BattleState = structuredClone(input);
   const field = battle.field;
   const events: BattleEvent[] = [];
+
+  // Side abilities act first (tick 0), on the units standing in their cells now, in trait id
+  // order. Their effects last for this round (aim, sealed gates) or apply at the AP refill.
+  /** Aim change of a unit's own shots this round. */
+  const aimMod = new Map<string, number>();
+  /** Aim bonus of shots at a unit, for shooters not of the unit's side. */
+  const spotMod = new Map<string, number>();
+  /** AP change at the refill after this round. */
+  const apMod = new Map<string, number>();
+  const sealed = new Set<BattleCellId>();
+  const add = (m: Map<string, number>, id: string, v: number) => m.set(id, (m.get(id) ?? 0) + v);
+  for (const use of [...abilities].sort((a, b) => a.source.localeCompare(b.source))) {
+    const trait = battleTrait(battle, use.source);
+    if (!trait) continue;
+    const def = BATTLE_ABILITIES[use.ability];
+    const cells = abilityCells(battle, use);
+    const inArea = new Set(cells);
+    const hit: string[] = [];
+    for (const u of battle.units) {
+      if (!inArea.has(u.cell)) continue;
+      const enemy = u.owner !== trait.owner;
+      if (enemy && def.aimPenalty) add(aimMod, u.id, -def.aimPenalty);
+      if (enemy && def.apLoss) add(apMod, u.id, -def.apLoss);
+      if (enemy && def.spotBonus) add(spotMod, u.id, def.spotBonus);
+      if (!enemy && def.apGain) add(apMod, u.id, def.apGain);
+      const affects = enemy
+        ? Boolean(def.aimPenalty || def.apLoss || def.spotBonus)
+        : Boolean(def.apGain);
+      if (affects) hit.push(u.id);
+    }
+    if (def.seal) for (const c of cells) sealed.add(c);
+    if (!battle.cooldowns) battle.cooldowns = {};
+    battle.cooldowns[trait.id] = battle.round + def.cooldown;
+    events.push({
+      tick: 0,
+      type: 'ability',
+      owner: trait.owner,
+      ability: use.ability,
+      source: trait.id,
+      ...(use.target !== undefined ? { target: use.target } : {}),
+      cells,
+      units: hit,
+    });
+  }
   const orders = new Map<string, UnitOrder>();
   for (const o of [...playerOrders, ...aiOrders]) orders.set(o.unitId, o);
 
@@ -217,7 +291,16 @@ export function resolveRound(
   const chanceOf = (a: Actor, targetId: string, mode: ShotMode): number => {
     const t = target(targetId);
     if (!t || t.owner === a.u.owner) return 0;
-    return hitChanceFrom(field, a.u.type, a.u.cell, t.cell, mode);
+    const base = hitChanceFrom(field, a.u.type, a.u.cell, t.cell, mode);
+    if (base <= 0) return base;
+    // Melee always hits, unless the striker is suppressed (then its strike rolls too).
+    if (tacticalOf(a.u.type).melee) {
+      const pen = Math.min(0, aimMod.get(a.u.id) ?? 0);
+      return pen === 0 ? base : Math.max(BALANCE.battleMinHit, base + pen);
+    }
+    const mod = (aimMod.get(a.u.id) ?? 0) + (spotMod.get(targetId) ?? 0);
+    if (mod === 0) return base;
+    return Math.min(BALANCE.battleMaxHit, Math.max(BALANCE.battleMinHit, base + mod));
   };
 
   /** The best enemy to attack from where `a` stands: hit chance × damage, then id. */
@@ -255,6 +338,7 @@ export function resolveRound(
     const blocked = new Set<BattleCellId>();
     for (const o of living()) if (o !== a) blocked.add(o.u.cell);
     for (const s of battle.structures) blocked.add(s.cell);
+    for (const c of sealed) blocked.add(c);
     const search = searchField(field, a.u.cell, blocked, tacticalOf(a.u.type).speed);
     const here = a.u.cell;
     const score = (c: BattleCellId) =>
@@ -278,10 +362,9 @@ export function resolveRound(
       events.push({ tick, type: 'cancel', unitId: a.u.id, target: targetId });
       return;
     }
-    if (melee) {
-      // A strike ends the attacker's movement for the round.
-      a.steps = a.steps.filter((s) => s.kind !== 'move');
-    } else if (randomInt(battle, 0, 99) >= chance) {
+    // A strike ends the attacker's movement for the round, hit or miss.
+    if (melee) a.steps = a.steps.filter((s) => s.kind !== 'move');
+    if ((!melee || chance < 100) && randomInt(battle, 0, 99) >= chance) {
       events.push({ tick, type: 'miss', unitId: a.u.id, target: targetId, chance, mode });
       return;
     }
@@ -357,7 +440,7 @@ export function resolveRound(
       const victim = target(mover.u.id);
       if (!victim) return;
       turretsFired.add(t.id);
-      const damage = rollDamage(battle, t.attack, victim.defense);
+      const damage = rollDamage(battle, t.attack ?? 0, victim.defense);
       events.push({
         tick,
         type: 'hit',
@@ -407,6 +490,8 @@ export function resolveRound(
     const occupant = new Map<BattleCellId, Actor | 'structure'>();
     for (const a of living()) occupant.set(a.u.cell, a);
     for (const s of battle.structures) occupant.set(s.cell, 'structure');
+    // Sealed gates stop movers like a structure (a unit standing in one may leave it).
+    for (const c of sealed) if (!occupant.has(c)) occupant.set(c, 'structure');
     const intentOf = new Map(intents.map((i) => [i.a, i]));
     const movers: Actor[] = [];
     const done = new Set<BattleCellId>();
@@ -465,7 +550,7 @@ export function resolveRound(
   battle.units = living()
     .map((a) => a.u)
     .sort((x, y) => x.id.localeCompare(y.id, 'en', { numeric: true }));
-  for (const u of battle.units) u.ap = tacticalOf(u.type).ap;
+  for (const u of battle.units) u.ap = Math.max(0, tacticalOf(u.type).ap + (apMod.get(u.id) ?? 0));
   battle.round += 1;
   battle.roundsThisTurn += 1;
   events.push(...enterReinforcements(battle, BALANCE.battleRoundTicks));

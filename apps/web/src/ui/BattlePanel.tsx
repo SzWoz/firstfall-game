@@ -1,6 +1,8 @@
 import { getBattle } from '@firstfall/sim/battle/engage';
 import {
   BATTLE_STANCES,
+  battleAbilities,
+  battleAbilitiesError,
   battleOrdersError,
   hitChanceFrom,
   targetOf,
@@ -72,7 +74,9 @@ export function BattlePanel() {
   );
   const blocked =
     battleRoundError(game as NonNullable<typeof game>, battle.id) ??
-    battleOrdersError(battle, 'player', orders);
+    battleOrdersError(battle, 'player', orders) ??
+    battleAbilitiesError(battle, 'player', Object.values(plan?.abilities ?? {}));
+  const abilities = battleAbilities(battle, 'player');
   const mine = battle.units.filter((u) => u.owner === 'player');
   const left = roundsLeft(battle);
 
@@ -131,6 +135,29 @@ export function BattlePanel() {
           );
         })}
       </div>
+      {abilities.length > 0 && (
+        <div className="battle-abilities">
+          {abilities.map(({ trait, def, readyIn }) => {
+            const planned = Boolean(plan?.abilities[trait.id]);
+            const aiming = plan?.aiming === trait.id;
+            let label = def.name;
+            if (readyIn > 0) label += ` (ready in ${readyIn})`;
+            else if (aiming) label += ': pick a target';
+            else if (planned) label += ' ✓';
+            return (
+              <button
+                key={trait.id}
+                className={planned || aiming ? 'on' : ''}
+                disabled={readyIn > 0 && !planned}
+                title={`${def.description} Cooldown ${def.cooldown} rounds.`}
+                onClick={() => store().toggleBattleAbility(trait.id)}
+              >
+                {label}
+              </button>
+            );
+          })}
+        </div>
+      )}
       <div className="hint">
         Select a unit, click a blue cell to move, a red enemy to attack. Drag turns the camera,
         right drag pans, the wheel zooms.

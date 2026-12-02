@@ -3,19 +3,25 @@
  * paths and AP costs, hit chances, visibility and order validation. Nothing here mutates.
  */
 import { BALANCE } from '../data/balance';
+import { BATTLE_ABILITIES, type BattleAbilityDef } from '../data/battlefield';
 import { UNITS, type TacticalStats } from '../data/units';
 import { baseDamage } from '../combat';
 import type {
+  AbilityUse,
   BattleCellId,
   BattleField,
   BattleState,
   BattleStep,
   BattleStructure,
+  BattleTrait,
   BattleUnit,
   Owner,
   UnitOrder,
 } from '../types';
+import { hexesInRange } from './hexgrid';
 import {
+  axialOf,
+  cellIdOf,
   coverAgainst,
   enterCost,
   fieldCell,
@@ -304,6 +310,121 @@ export function battleOrdersError(
       ap += stepApCost(battle.field, u.type, step);
     }
     if (ap > u.ap) return 'Not enough action points.';
+  }
+  return undefined;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Side abilities (traits with an `ability`, data/battlefield.ts BATTLE_ABILITIES)
+
+/** Most ability uses in one side's orders (one per trait). */
+export const MAX_ABILITY_USES = 8;
+
+export function battleTrait(battle: BattleState, id: string): BattleTrait | undefined {
+  return battle.field.traits?.find((t) => t.id === id);
+}
+
+/** Rounds until a trait's ability can be used again (0 = ready now). */
+export function abilityReadyIn(battle: BattleState, traitId: string): number {
+  return Math.max(0, (battle.cooldowns?.[traitId] ?? 0) - battle.round);
+}
+
+export interface BattleAbility {
+  trait: BattleTrait;
+  def: BattleAbilityDef;
+  /** Rounds until it is ready (0 = ready). */
+  readyIn: number;
+}
+
+/** The side abilities `owner` has in this battle, in trait order. */
+export function battleAbilities(battle: BattleState, owner: Owner): BattleAbility[] {
+  const out: BattleAbility[] = [];
+  for (const trait of battle.field.traits ?? []) {
+    if (trait.owner !== owner || !trait.ability) continue;
+    out.push({
+      trait,
+      def: BATTLE_ABILITIES[trait.ability],
+      readyIn: abilityReadyIn(battle, trait.id),
+    });
+  }
+  return out;
+}
+
+/** Field cells within `radius` of `center`, in id order. */
+export function cellsInRadius(
+  field: BattleField,
+  center: BattleCellId,
+  radius: number,
+): BattleCellId[] {
+  const out: BattleCellId[] = [];
+  for (const a of hexesInRange(axialOf(field, center), radius)) {
+    const id = cellIdOf(field, a);
+    if (id !== undefined) out.push(id);
+  }
+  return out.sort((a, b) => a - b);
+}
+
+/** Why `target` is no valid target for the area ability of `trait`, or undefined. */
+export function abilityTargetError(
+  battle: BattleState,
+  trait: BattleTrait,
+  target: BattleCellId | undefined,
+): string | undefined {
+  if (!trait.ability) return 'This has no ability.';
+  const def = BATTLE_ABILITIES[trait.ability];
+  if (def.target !== 'area') return target === undefined ? undefined : 'It takes no target.';
+  if (target === undefined || !fieldCell(battle.field, target)) return 'Pick a target cell.';
+  if (fieldDistance(battle.field, trait.cell, target) > def.range) return 'Out of range.';
+  if (def.sight) {
+    const own = (id: BattleCellId) => {
+      const c = fieldCell(battle.field, id);
+      return c?.patch === trait.patch && (c.obstacle === 'building' || c.obstacle === 'wall');
+    };
+    if (!hasLineOfSight(battle.field, trait.cell, target, own)) return 'No line of sight.';
+  }
+  return undefined;
+}
+
+/** Cells an area ability of `trait` can target, in id order (empty for other abilities). */
+export function abilityReach(battle: BattleState, trait: BattleTrait): BattleCellId[] {
+  if (!trait.ability || BATTLE_ABILITIES[trait.ability].target !== 'area') return [];
+  return cellsInRadius(battle.field, trait.cell, BATTLE_ABILITIES[trait.ability].range).filter(
+    (c) => !abilityTargetError(battle, trait, c),
+  );
+}
+
+/** The cells a use of an ability acts on: the area around its target, or the wall's gates. */
+export function abilityCells(battle: BattleState, use: AbilityUse): BattleCellId[] {
+  const trait = battleTrait(battle, use.source);
+  if (!trait) return [];
+  const def = BATTLE_ABILITIES[use.ability];
+  if (def.target === 'gates') return [...(trait.gates ?? [])];
+  return use.target === undefined ? [] : cellsInRadius(battle.field, use.target, def.radius);
+}
+
+/**
+ * Validates one side's ability uses for the next round; returns an error message or undefined.
+ * Each must name a trait of `owner` giving that ability, at most once, ready (off cooldown),
+ * with a valid target for area abilities.
+ */
+export function battleAbilitiesError(
+  battle: BattleState,
+  owner: Owner,
+  uses: readonly AbilityUse[],
+): string | undefined {
+  if (battle.result) return 'This battle is over.';
+  if (uses.length > MAX_ABILITY_USES) return 'Too many abilities.';
+  const seen = new Set<string>();
+  for (const use of uses) {
+    if (seen.has(use.source)) return 'An ability is used twice.';
+    seen.add(use.source);
+    const trait = battleTrait(battle, use.source);
+    if (!trait || trait.owner !== owner || trait.ability !== use.ability)
+      return 'Your side has no such ability here.';
+    if (abilityReadyIn(battle, trait.id) > 0)
+      return `${BATTLE_ABILITIES[use.ability].name} is not ready.`;
+    const error = abilityTargetError(battle, trait, use.target);
+    if (error) return error;
   }
   return undefined;
 }

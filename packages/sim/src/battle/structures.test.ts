@@ -20,7 +20,7 @@ import {
   tileAt,
 } from '../testing';
 import type { BattleCell, BattleState, GameState, Unit } from '../types';
-import { getBattle, playRound, retreatFromBattle } from './engage';
+import { getBattle, openBattle, playRound, retreatFromBattle } from './engage';
 import { fieldDistance, generateBattleField, patchOfMapCell } from './field';
 import { hexDistance } from './hexgrid';
 import { resolveRound } from './resolve';
@@ -73,16 +73,16 @@ describe('districts on the battlefield', () => {
   it('a defense turret gives its patch a turret trait for the player', () => {
     const { s, at } = withDistrict(['perimeterWall', 'defenseTurret']);
     const f = generateBattleField(s, TEST_PLANET, at, 5);
-    expect(f.traits).toEqual([
-      {
-        id: `turret-${at}-1`,
-        kind: 'turret',
-        owner: 'player',
-        patch: 0,
-        cell: f.patches[0]?.center,
-        attack: UPGRADES.defenseTurret.turretAttack,
-      },
-    ]);
+    expect(f.traits?.find((t) => t.kind === 'turret')).toEqual({
+      id: `turret-${at}-1`,
+      kind: 'turret',
+      upgrade: 'defenseTurret',
+      owner: 'player',
+      patch: 0,
+      cell: f.patches[0]?.center,
+      attack: UPGRADES.defenseTurret.turretAttack,
+      ability: 'suppressingFire',
+    });
   });
 });
 
@@ -100,7 +100,15 @@ function turretBattle(): BattleState {
   }
   const center = field.patches[0]?.center as number;
   field.traits = [
-    { id: 'turret-x-0', kind: 'turret', owner: 'player', patch: 0, cell: center, attack: 6 },
+    {
+      id: 'turret-x-0',
+      kind: 'turret',
+      upgrade: 'defenseTurret',
+      owner: 'player',
+      patch: 0,
+      cell: center,
+      attack: 6,
+    },
   ];
   return {
     id: 'battle-1',
@@ -317,5 +325,126 @@ describe('nest brood', () => {
     playRound(d, id, []);
     playRound(d, id, []);
     expect(broods(d)).toBe(0);
+  });
+});
+
+/**
+ * Marines (huge hp) attack a fauna army of `size` crawlers (huge hp) standing away from its
+ * nest; the nest (level `level`) is far off. `home: false` leaves the crawlers without a nest.
+ */
+function swarmFight(level: number, size: number, home = true) {
+  const s0 = makeTestState();
+  const from = line(s0, cityPos(s0), 6)[6] as CellId;
+  const swarmAt = line(s0, from, 1, 1)[1] as CellId;
+  const nest = line(s0, swarmAt, 4, 1)[4] as CellId;
+  setTerrain(s0, nest, 'alienNest');
+  const t = tileAt(s0, nest);
+  if (!t.nest) throw new Error('no nest');
+  t.nest.level = level;
+  for (let i = 0; i < size; i++)
+    addUnit(s0, 'crawler', swarmAt, {
+      id: `c-${i}`,
+      hp: 1_000_000,
+      movesLeft: 0,
+      ...(home ? { homeNest: nest } : {}),
+    });
+  const marines = [0, 1, 2].map((i) =>
+    addUnit(s0, 'marine', from, { id: `m-${i}`, hp: 1_000_000 }),
+  );
+  const r = applyCommand(s0, {
+    type: 'attack',
+    unitIds: marines.map((u) => u.id),
+    target: swarmAt,
+  });
+  if (!r.ok) throw new Error(r.error);
+  return { s: r.state, swarmAt, nest, id: (r.state.battles?.[0] as BattleState).id };
+}
+
+const swarmBroods = (s: GameState) =>
+  s.log.filter((l) => l.text.startsWith('The swarm calls its brood')).length;
+
+describe('swarm brood', () => {
+  it('a fauna army without a nest gets a brood budget of its starting size', () => {
+    const { s, swarmAt, nest, id } = swarmFight(3, 2);
+    expect(getBattle(s, id)?.swarm).toEqual({ at: swarmAt, nest, pool: 2, spawned: [] });
+    const d = cloneState(s);
+    const def = NEST_LEVELS[2] as (typeof NEST_LEVELS)[number];
+    const enters: number[] = [];
+    for (let round = 1; round <= 3 * def.broodEvery; round++)
+      for (const e of playRound(d, id, [])) if (e.type === 'enter') enters.push(e.cell);
+    const b = getBattle(d, id) as BattleState;
+    // Level 3 broods 2–4 at once, but the pool holds only 2: one brood, then none.
+    expect(swarmBroods(d)).toBe(1);
+    expect(b.swarm?.pool).toBe(0);
+    expect(b.swarm?.spawned).toHaveLength(2);
+    const patch = patchOfMapCell(b.field, swarmAt) as number;
+    for (const uid of b.swarm?.spawned ?? []) {
+      const u = d.units[uid] as Unit;
+      expect(u.pos).toBe(swarmAt);
+      expect(u.homeNest).toBe(nest);
+    }
+    // They burrowed in on the swarm's own patch.
+    expect(enters).toHaveLength(2);
+    for (const c of enters) expect(b.field.cells[c]?.patch).toBe(patch);
+    const again = cloneState(s);
+    for (let round = 1; round <= 3 * def.broodEvery; round++) playRound(again, id, []);
+    expect(JSON.stringify(again)).toBe(JSON.stringify(d));
+  });
+
+  it('a swarm without a living nest broods at level 1', () => {
+    const { s, id } = swarmFight(3, 3, false);
+    expect(getBattle(s, id)?.swarm?.nest).toBeUndefined();
+    const d = cloneState(s);
+    const def = NEST_LEVELS[0] as (typeof NEST_LEVELS)[number];
+    for (let round = 1; round < def.broodEvery; round++) playRound(d, id, []);
+    expect(swarmBroods(d)).toBe(0);
+    playRound(d, id, []);
+    expect(swarmBroods(d)).toBe(1);
+    const spawned = getBattle(d, id)?.swarm?.spawned ?? [];
+    expect(spawned.length).toBeGreaterThanOrEqual(def.broodCount[0]);
+    expect(spawned.length).toBeLessThanOrEqual(def.broodCount[1]);
+    for (const uid of spawned) expect(d.units[uid]?.homeNest).toBeUndefined();
+  });
+
+  it('a fauna attack away from a nest opens a swarm battle on the attackers’ tile', () => {
+    const s = makeTestState();
+    const at = line(s, cityPos(s), 3)[3] as CellId;
+    const from = line(s, at, 1, 1)[1] as CellId;
+    addUnit(s, 'marine', at, { id: 'm-1' });
+    const pack = [0, 1, 2].map((i) => addUnit(s, 'crawler', from, { id: `c-${i}` }));
+    const d = cloneState(s);
+    const b = openBattle(d, TEST_PLANET, at, pack);
+    expect(b.swarm).toEqual({ at: from, pool: 3, spawned: [] });
+  });
+
+  it('after the battle spawned survivors join the army up to its size, the rest go home', () => {
+    const { s, swarmAt, nest, id } = swarmFight(3, 5, false);
+    const d = cloneState(s);
+    const b = getBattle(d, id) as BattleState;
+    // Three brood units of the swarm's nest (level 3, capacity 6) on the swarm's tile.
+    const spawned = [0, 1, 2].map(
+      (i) => addUnit(d, 'crawler', swarmAt, { id: `b-${i}`, hp: 5 - i, homeNest: nest }).id,
+    );
+    b.swarm = { at: swarmAt, nest, pool: 0, spawned };
+    retreatFromBattle(d, id);
+    const army = Object.values(d.units).filter((u) => u.pos === swarmAt);
+    expect(army).toHaveLength(BALANCE.armySize);
+    // The strongest brood unit stays, the others return to the nest (it has room).
+    expect(d.units['b-0']?.pos).toBe(swarmAt);
+    expect(d.units['b-1']?.pos).toBe(nest);
+    expect(d.units['b-2']?.pos).toBe(nest);
+
+    // A nest without room (or none at all): the overflow burrows away.
+    const e = cloneState(s);
+    const eb = getBattle(e, id) as BattleState;
+    const spawnedE = [0, 1, 2].map(
+      (i) => addUnit(e, 'crawler', swarmAt, { id: `b-${i}`, hp: 5 - i, homeNest: nest }).id,
+    );
+    for (let i = 0; i < 6; i++) addUnit(e, 'crawler', nest, { id: `h-${i}`, homeNest: nest });
+    eb.swarm = { at: swarmAt, nest, pool: 0, spawned: spawnedE };
+    retreatFromBattle(e, id);
+    expect(e.units['b-0']?.pos).toBe(swarmAt);
+    expect(e.units['b-1']).toBeUndefined();
+    expect(e.units['b-2']).toBeUndefined();
   });
 });

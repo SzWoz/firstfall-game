@@ -10,8 +10,16 @@ import { allocId, pushLog } from '../draft';
 import type { CellId } from '../grid';
 import { byUnitId, getMap, nestFauna, nestLevel, unitsAt } from '../queries';
 import { random, randomInt } from '../rng';
-import type { BattleState, GameState, ReinforcementEntry, Tile, Unit, UnitOrder } from '../types';
-import { aiOrders } from './ai';
+import type {
+  AbilityUse,
+  BattleState,
+  GameState,
+  ReinforcementEntry,
+  Tile,
+  Unit,
+  UnitOrder,
+} from '../types';
+import { aiAbilities, aiOrders } from './ai';
 import { generateBattleField, patchOfMapCell } from './field';
 import { otherSide, tacticalOf } from './query';
 import {
@@ -120,6 +128,19 @@ export function openBattle(
     });
   }
   const defenders = unitsAt(draft, planetId, at).filter((u) => u.owner === defender);
+  if (!tile.nest) {
+    // A fauna army away from its nest: a swarm, with a brood budget of its starting size.
+    const swarm = attacker === 'fauna' ? [...attackers].sort(byUnitId) : defenders;
+    const lead = swarm[0];
+    if (lead && lead.owner === 'fauna') {
+      battle.swarm = {
+        at: lead.pos,
+        ...(lead.homeNest !== undefined ? { nest: lead.homeNest } : {}),
+        pool: swarm.length,
+        spawned: [],
+      };
+    }
+  }
   deploy(battle, defenders, 0);
   const patch = patchOfMapCell(field, first.pos) ?? 0;
   deploy(battle, [...attackers].sort(byUnitId), patch);
@@ -230,23 +251,43 @@ function writeBack(draft: GameState, battle: BattleState, events: readonly Battl
 }
 
 /**
- * Mutates the draft and `battle` (the draft's new battle after a round): the nest brood. While
- * the battle's nest structure stands, every `broodEvery` rounds (its level's `NEST_LEVELS` row)
- * it spawns `broodCount` fauna of the tiers its level allows (battle RNG). Each is a real map
- * unit on the nest tile (`homeNest` = the nest); it enters the field next to the nest while the
- * fauna side has room, else it joins the fauna queue. Returns the `enter` events.
+ * Mutates the draft and `battle` (the draft's new battle after a round): the brood. A battle at
+ * a nest broods while the nest structure stands; a swarm battle (`battle.swarm`) broods at its
+ * home nest's level (level 1 if it has none left) until its pool is used up. Every
+ * `broodEvery` rounds (the level's `NEST_LEVELS` row) it spawns `broodCount` fauna (capped by
+ * the pool) of the tiers its level allows (battle RNG). Each is a real map unit: on the nest
+ * tile (`homeNest` = the nest), or on the swarm's tile (`homeNest` = its nest), so it enters
+ * the field on that tile's patch while the fauna side has room, else it waits in the fauna
+ * queue. Returns the `enter` events.
  */
 function brood(draft: GameState, battle: BattleState): BattleEvent[] {
+  if (battle.result) return [];
+  const map = getMap(draft, battle.planetId);
+  const tile = map?.tiles[battle.at];
   const nest = battle.structures.find((x) => x.kind === 'nest' && x.owner === 'fauna');
-  const tile = getMap(draft, battle.planetId)?.tiles[battle.at];
-  if (!nest || !tile?.nest || battle.result) return [];
-  const def = nestLevelDef(nestLevel(tile.nest));
+  const swarm = battle.swarm;
+  let level: number;
+  let pos: number;
+  let home: number | undefined;
+  if (nest && tile?.nest) {
+    level = nestLevel(tile.nest);
+    pos = battle.at;
+    home = battle.at;
+  } else if (swarm && swarm.pool > 0) {
+    const homeNest = swarm.nest === undefined ? undefined : map?.tiles[swarm.nest]?.nest;
+    level = homeNest ? nestLevel(homeNest) : 1;
+    pos = swarm.at;
+    home = homeNest ? swarm.nest : undefined;
+  } else return [];
+  const def = nestLevelDef(level);
   if (battle.round % def.broodEvery !== 0) return [];
   const types = Object.values(UNITS).filter(
     (u) => u.owner === 'fauna' && def.tiers.includes(u.tier),
   );
   if (types.length === 0) return [];
-  const count = randomInt(battle, def.broodCount[0], def.broodCount[1]);
+  let count = randomInt(battle, def.broodCount[0], def.broodCount[1]);
+  if (!nest && swarm) count = Math.min(count, swarm.pool);
+  const patch = patchOfMapCell(battle.field, pos) ?? 0;
   for (let i = 0; i < count; i++) {
     const unit = types[randomInt(battle, 0, types.length - 1)] as (typeof types)[number];
     const id = allocId(draft, 'unit');
@@ -255,16 +296,76 @@ function brood(draft: GameState, battle: BattleState): BattleEvent[] {
       type: unit.id,
       owner: 'fauna',
       planetId: battle.planetId,
-      pos: battle.at,
+      pos,
       hp: unit.maxHp,
       movesLeft: 0,
       hasAttacked: true,
-      homeNest: battle.at,
+      ...(home !== undefined ? { homeNest: home } : {}),
     };
-    battle.queues.fauna.push({ unitId: id, type: unit.id, hp: unit.maxHp, patch: 0 });
+    battle.queues.fauna.push({ unitId: id, type: unit.id, hp: unit.maxHp, patch });
+    if (!nest && swarm) {
+      swarm.pool -= 1;
+      swarm.spawned.push(id);
+    }
   }
-  pushLog(draft, `The nest broods: ${count} creature${count === 1 ? '' : 's'} emerge.`);
+  const who = nest ? 'The nest broods' : 'The swarm calls its brood';
+  pushLog(draft, `${who}: ${count} creature${count === 1 ? '' : 's'} emerge.`);
   return enterReinforcements(battle, BALANCE.battleRoundTicks);
+}
+
+/** Highest tier first, then most hp, then lowest id: who stays when fauna must go. */
+function keepOrder(a: Unit, b: Unit): number {
+  return UNITS[b.type].tier - UNITS[a.type].tier || b.hp - a.hp || byUnitId(a, b);
+}
+
+/**
+ * Mutates the draft: after a swarm battle, the brood it spawned that survived joins the swarm's
+ * army on its tile while the army has fewer than `BALANCE.armySize` units (keepOrder). The
+ * overflow burrows back into the swarm's nest: it moves to the nest tile while the nest's
+ * fauna stay within its capacity (and the tile within the army size), the rest is removed.
+ */
+function swarmRejoin(draft: GameState, battle: BattleState): void {
+  const swarm = battle.swarm;
+  if (!swarm || swarm.spawned.length === 0) return;
+  const spawned = new Set(swarm.spawned);
+  const brood = swarm.spawned
+    .map((id) => draft.units[id])
+    .filter((u): u is Unit => u !== undefined)
+    .sort(keepOrder);
+  if (brood.length === 0) return;
+  const army = unitsAt(draft, battle.planetId, swarm.at).filter(
+    (u) => u.owner === 'fauna' && !spawned.has(u.id),
+  );
+  // Units at the swarm's tile that aren't fauna mean the swarm lost it: no room there.
+  const tileFree = unitsAt(draft, battle.planetId, swarm.at).every((u) => u.owner === 'fauna');
+  const room = tileFree ? Math.max(0, BALANCE.armySize - army.length) : 0;
+  const overflow = brood.slice(room);
+  if (overflow.length === 0) return;
+  const map = getMap(draft, battle.planetId);
+  const nest = swarm.nest === undefined ? undefined : map?.tiles[swarm.nest]?.nest;
+  let returned = 0;
+  let removed = 0;
+  for (const u of overflow) {
+    const nestCell = swarm.nest;
+    if (nest && nestCell !== undefined) {
+      const capacity = nestLevelDef(nestLevel(nest)).capacity;
+      const atNest = unitsAt(draft, battle.planetId, nestCell);
+      const others = nestFauna(draft, battle.planetId, nestCell).filter((x) => x.id !== u.id);
+      if (
+        others.length < capacity &&
+        atNest.length < BALANCE.armySize &&
+        atNest.every((x) => x.owner === 'fauna')
+      ) {
+        u.pos = nestCell;
+        returned += 1;
+        continue;
+      }
+    }
+    delete draft.units[u.id];
+    removed += 1;
+  }
+  if (returned > 0) pushLog(draft, `${returned} creatures of the swarm return to their nest.`);
+  if (removed > 0) pushLog(draft, `${removed} creatures of the swarm burrow away.`);
 }
 
 /**
@@ -275,9 +376,7 @@ function burrowBack(draft: GameState, battle: BattleState): void {
   const tile = getMap(draft, battle.planetId)?.tiles[battle.at];
   if (!tile?.nest) return;
   const capacity = nestLevelDef(nestLevel(tile.nest)).capacity;
-  const alive = nestFauna(draft, battle.planetId, battle.at).sort(
-    (a, b) => UNITS[b.type].tier - UNITS[a.type].tier || b.hp - a.hp || byUnitId(a, b),
-  );
+  const alive = nestFauna(draft, battle.planetId, battle.at).sort(keepOrder);
   const gone = alive.slice(capacity);
   for (const u of gone) delete draft.units[u.id];
   if (gone.length > 0) pushLog(draft, `${gone.length} creatures burrow back into the nest.`);
@@ -286,6 +385,7 @@ function burrowBack(draft: GameState, battle: BattleState): void {
 /** Mutates the draft: removes a finished battle and logs the outcome. */
 function finishBattle(draft: GameState, battle: BattleState): void {
   burrowBack(draft, battle);
+  swarmRejoin(draft, battle);
   draft.battles = battlesOf(draft).filter((b) => b.id !== battle.id);
   if (draft.battles.length === 0) delete draft.battles;
   const won = battle.result?.winner === 'player';
@@ -303,14 +403,16 @@ function replaceBattle(draft: GameState, next: BattleState): void {
 }
 
 /**
- * Mutates the draft: plays one round of a battle. `playerOrders` are the player's orders
- * (validated by the caller) or 'auto' for the AI; the fauna side always uses the AI. Writes the
- * result back to the map and removes the battle when it ends. Returns the round's timeline.
+ * Mutates the draft: plays one round of a battle. `playerOrders` are the player's orders and
+ * `playerAbilities` its ability uses (validated by the caller), or 'auto' for the AI (orders and
+ * abilities); the fauna side always uses the AI. Writes the result back to the map and removes
+ * the battle when it ends. Returns the round's timeline.
  */
 export function playRound(
   draft: GameState,
   battleId: string,
   playerOrders: readonly UnitOrder[] | 'auto',
+  playerAbilities: readonly AbilityUse[] = [],
 ): BattleEvent[] {
   const battle = getBattle(draft, battleId);
   if (!battle) return [];
@@ -321,15 +423,17 @@ export function playRound(
     finishBattle(draft, battle);
     return [{ tick: 0, type: 'end', result: early }];
   }
-  const player = playerOrders === 'auto' ? aiOrders(battle, 'player') : playerOrders;
-  const { battle: next, events } = stepBattle(draft, battle, player);
+  const auto = playerOrders === 'auto';
+  const player = auto ? aiOrders(battle, 'player') : playerOrders;
+  const abilities = auto ? aiAbilities(battle, 'player') : playerAbilities;
+  const { battle: next, events } = stepBattle(draft, battle, player, abilities);
   if (next.result) finishBattle(draft, next);
   return events;
 }
 
 /**
  * Mutates the draft: resolves one round of `battle` (a battle of the draft, refreshed, not over)
- * with the player's orders and the fauna AI, puts the new battle in the draft, writes it back to
+ * with the player's orders and abilities and the fauna AI, puts the new battle in the draft, writes it back to
  * the map and runs the nest brood. Doesn't remove an ended battle (see `playRound`). The view's
  * round preview uses it on a clone, so its timeline matches `playRound`.
  */
@@ -337,8 +441,12 @@ export function stepBattle(
   draft: GameState,
   battle: BattleState,
   playerOrders: readonly UnitOrder[],
+  playerAbilities: readonly AbilityUse[] = [],
 ): { battle: BattleState; events: BattleEvent[] } {
-  const { battle: next, events } = resolveRound(battle, playerOrders, aiOrders(battle, 'fauna'));
+  const { battle: next, events } = resolveRound(battle, playerOrders, aiOrders(battle, 'fauna'), [
+    ...playerAbilities,
+    ...aiAbilities(battle, 'fauna'),
+  ]);
   replaceBattle(draft, next);
   writeBack(draft, next, events);
   events.push(...brood(draft, next));

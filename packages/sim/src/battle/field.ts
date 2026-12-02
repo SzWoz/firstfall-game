@@ -81,13 +81,19 @@ export function enterCost(field: BattleField, id: BattleCellId): number {
  * instead, see `coverAgainst`); further along, a `block` obstacle stops the line and so do two
  * `thick` ones (trees). Cells off the field don't block.
  */
-export function hasLineOfSight(field: BattleField, from: BattleCellId, to: BattleCellId): boolean {
+export function hasLineOfSight(
+  field: BattleField,
+  from: BattleCellId,
+  to: BattleCellId,
+  /** Cells whose obstacles don't block (e.g. a turret firing over its own district). */
+  ignore?: (id: BattleCellId) => boolean,
+): boolean {
   const line = hexLine(axialOf(field, from), axialOf(field, to));
   let thick = 0;
   for (let i = 2; i < line.length - 2; i++) {
     const id = cellIdOf(field, line[i] as Axial);
     const obstacle = id === undefined ? undefined : fieldCell(field, id)?.obstacle;
-    if (!obstacle) continue;
+    if (!obstacle || (id !== undefined && ignore?.(id))) continue;
     const sight = OBSTACLES[obstacle].sight;
     if (sight === 'block') return false;
     if (sight === 'thick' && ++thick >= 2) return false;
@@ -244,7 +250,8 @@ function addRiver(field: BattleField, rng: RngHolder, centerAxial: Axial, radius
 /**
  * A district's structures on its patch: one `building` block per built slot on the ring
  * `PATCH_RULES.district.buildingRing` (slot i of n in direction floor(6i / n)), wall rings with
- * gates from `wall` upgrades, and hex traits from `turret` upgrades. Cities belong to the
+ * gates from `wall` upgrades (a `wall` trait lists the gates), `turret` traits from turret
+ * upgrades and `support` traits from other upgrades with a battle ability. Cities belong to the
  * player, so the traits are the player's whichever side attacks.
  */
 function addDistrict(
@@ -270,6 +277,8 @@ function addDistrict(
   districtUpgrades(tile).forEach((up, slot) => {
     if (!up) return;
     const rule = PATCH_RULES.upgrade[up];
+    const base = { upgrade: up, owner: 'player' as const, patch, cell: center };
+    const ability = rule.ability ? { ability: rule.ability } : {};
     if (rule.wall) {
       const ring = hexRing(centerAxial, rule.wall.ring);
       const gates = new Set<number>();
@@ -277,19 +286,33 @@ function addDistrict(
         const start = Math.floor((g * ring.length) / rule.wall.gates);
         for (let w = 0; w < rule.wall.gateWidth; w++) gates.add((start + w) % ring.length);
       }
+      const gateCells: BattleCellId[] = [];
       ring.forEach((a, i) => {
-        if (!gates.has(i)) place(a, 'wall');
+        if (!gates.has(i)) {
+          place(a, 'wall');
+          return;
+        }
+        const id = cellIdOf(field, a);
+        const c = id === undefined ? undefined : field.cells[id];
+        if (id !== undefined && c && c.patch === patch && !c.blocked) gateCells.push(id);
       });
-    }
-    if (rule.turret && UPGRADES[up].turretAttack > 0) {
+      traits.push({
+        id: `wall-${tile.cell}-${slot}`,
+        kind: 'wall',
+        ...base,
+        gates: gateCells.sort((a, b) => a - b),
+        ...ability,
+      });
+    } else if (rule.turret && UPGRADES[up].turretAttack > 0) {
       traits.push({
         id: `turret-${tile.cell}-${slot}`,
         kind: 'turret',
-        owner: 'player',
-        patch,
-        cell: center,
+        ...base,
         attack: UPGRADES[up].turretAttack,
+        ...ability,
       });
+    } else if (rule.ability) {
+      traits.push({ id: `support-${tile.cell}-${slot}`, kind: 'support', ...base, ...ability });
     }
   });
 }

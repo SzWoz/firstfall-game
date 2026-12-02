@@ -8,11 +8,26 @@
  * - Ranged units weigh staying put (two shots) against moving up to 1 AP to a cell with cover
  *   and a shot (one shot); with nothing in sight they advance one AP towards the nearest enemy,
  *   preferring cover, and go on overwatch.
+ * - Side abilities (`aiAbilities`) are used as soon as they are ready: area abilities against
+ *   enemies on the reachable cell covering the most visible enemy units, a supply drop on the
+ *   cell covering the most own units, seal gates while a visible enemy unit is within
+ *   `SEAL_DISTANCE` of a gate. Nothing in reach: not used.
  */
-import type { BattleCellId, BattleState, BattleStep, BattleUnit, Owner, UnitOrder } from '../types';
+import type {
+  AbilityUse,
+  BattleCellId,
+  BattleState,
+  BattleStep,
+  BattleUnit,
+  Owner,
+  UnitOrder,
+} from '../types';
 import { coverAgainst, fieldDistance, fieldNeighbors, isOpenCell } from './field';
 import {
+  abilityReach,
+  battleAbilities,
   battleVisibleCells,
+  cellsInRadius,
   enemyTargets,
   expectedDamage,
   fieldPath,
@@ -25,6 +40,8 @@ import {
 
 /** Score of one cover level for a ranged unit's position, against two shots' worth of damage. */
 const COVER_WEIGHT = 200;
+/** Seal the gates when a visible enemy unit is this close to one. */
+const SEAL_DISTANCE = 3;
 
 function nearest(
   battle: BattleState,
@@ -199,6 +216,42 @@ export function aiOrders(battle: BattleState, owner: Owner): UnitOrder[] {
     }
     const last = out[out.length - 1] as UnitOrder;
     if (!last.steps.some((s) => s.kind === 'move')) blocked.add(u.cell);
+  }
+  return out;
+}
+
+/** Ability uses for `owner` this round, in trait order (see the module comment). */
+export function aiAbilities(battle: BattleState, owner: Owner): AbilityUse[] {
+  const field = battle.field;
+  const visibleCells = new Set(battleVisibleCells(battle, owner));
+  const enemies = battle.units.filter((u) => u.owner !== owner && visibleCells.has(u.cell));
+  const friends = battle.units.filter((u) => u.owner === owner);
+  const out: AbilityUse[] = [];
+  for (const { trait, def, readyIn } of battleAbilities(battle, owner)) {
+    if (readyIn > 0 || !trait.ability) continue;
+    if (def.target === 'gates') {
+      const near = enemies.some((e) =>
+        (trait.gates ?? []).some((g) => fieldDistance(field, e.cell, g) <= SEAL_DISTANCE),
+      );
+      if (near) out.push({ ability: trait.ability, source: trait.id });
+      continue;
+    }
+    const pool = def.apGain ? friends : enemies;
+    if (pool.length === 0) continue;
+    const reach = new Set(abilityReach(battle, trait));
+    let best: BattleCellId | undefined;
+    let bestCount = 0;
+    // Candidate centers: the cells of the units it should cover (cell id order).
+    for (const c of [...new Set(pool.map((u) => u.cell))].sort((a, b) => a - b)) {
+      if (!reach.has(c)) continue;
+      const area = new Set(cellsInRadius(field, c, def.radius));
+      const count = pool.filter((u) => area.has(u.cell)).length;
+      if (count > bestCount) {
+        bestCount = count;
+        best = c;
+      }
+    }
+    if (best !== undefined) out.push({ ability: trait.ability, source: trait.id, target: best });
   }
   return out;
 }

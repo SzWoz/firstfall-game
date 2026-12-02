@@ -32,6 +32,15 @@ describe('protocol', () => {
           { unitId: 'unit-2', stance: 'hold', steps: [{ kind: 'melee', target: 'nest-4' }] },
         ],
       },
+      {
+        type: 'battleOrders',
+        battleId: 'battle-1',
+        orders: [],
+        abilities: [
+          { ability: 'suppressingFire', source: 'turret-12-1', target: 40 },
+          { ability: 'sealGates', source: 'wall-12-0' },
+        ],
+      },
       { type: 'battleAutoResolve', battleId: 'battle-1' },
       { type: 'battleRetreat', battleId: 'battle-1' },
       { type: 'endTurn' },
@@ -69,6 +78,21 @@ describe('protocol', () => {
         orders: [
           { unitId: 'u', stance: 'hold', steps: [] },
           { unitId: 'u', stance: 'hold', steps: [] },
+        ],
+      },
+      {
+        type: 'battleOrders',
+        battleId: 'b',
+        orders: [],
+        abilities: [{ ability: 'airStrike', source: 't' }],
+      },
+      {
+        type: 'battleOrders',
+        battleId: 'b',
+        orders: [],
+        abilities: [
+          { ability: 'spotting', source: 't', target: 1 },
+          { ability: 'spotting', source: 't', target: 2 },
         ],
       },
       { type: 'battleAutoResolve' },

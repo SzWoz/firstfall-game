@@ -15,7 +15,7 @@ import {
   playRound,
   retreatFromBattle,
 } from './battle/engage';
-import { battleOrdersError } from './battle/query';
+import { battleAbilitiesError, battleOrdersError } from './battle/query';
 import { canAffordFrom, payFrom } from './economy';
 import { allocId, cloneState, pushLog } from './draft';
 import { isCell, type CellId } from './grid';
@@ -39,6 +39,7 @@ import {
   unitsAt,
 } from './queries';
 import type {
+  AbilityUse,
   BattleState,
   BuildingId,
   City,
@@ -62,7 +63,7 @@ export type Command =
   /** The listed units (one tile) open a battle against the adjacent enemy army or nest. */
   | { type: 'attack'; unitIds: string[]; target: CellId }
   /** The player's orders for the next round of a battle; the round is resolved at once. */
-  | { type: 'battleOrders'; battleId: string; orders: UnitOrder[] }
+  | { type: 'battleOrders'; battleId: string; orders: UnitOrder[]; abilities?: AbilityUse[] }
   /** Plays the rest of this map turn's rounds of a battle with the AI on both sides. */
   | { type: 'battleAutoResolve'; battleId: string }
   /** The player's side leaves the battle; the survivors stay on their map tiles. */
@@ -349,7 +350,14 @@ const battleOrders: Handler<Extract<Command, { type: 'battleOrders' }>> = (draft
     cmd.orders,
   );
   if (error) return error;
-  playRound(draft, cmd.battleId, cmd.orders);
+  const abilities = cmd.abilities ?? [];
+  const abilityError = battleAbilitiesError(
+    getBattle(draft, cmd.battleId) as BattleState,
+    'player',
+    abilities,
+  );
+  if (abilityError) return abilityError;
+  playRound(draft, cmd.battleId, cmd.orders, abilities);
   return undefined;
 };
 

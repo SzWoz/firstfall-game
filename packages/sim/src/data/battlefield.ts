@@ -4,7 +4,7 @@
  * per district and upgrade, which structures and hex traits it places. Plan:
  * docs/tactical-combat.md, section 3.
  */
-import type { BattleObstacleId, FeatureId, TerrainId, UpgradeId } from '../types';
+import type { BattleAbilityId, BattleObstacleId, FeatureId, TerrainId, UpgradeId } from '../types';
 
 export interface ObstacleDef {
   name: string;
@@ -58,7 +58,94 @@ export interface UpgradePatchRule {
   wall?: { ring: number; gates: number; gateWidth: number };
   /** Hex trait "turret coverage" over the patch (strength `UpgradeDef.turretAttack`). */
   turret?: true;
+  /** Side ability the upgrade gives the district's owner in a battle over its patch. */
+  ability?: BattleAbilityId;
 }
+
+/**
+ * A side ability: used with a round's orders by the side owning the trait that gives it, then
+ * on cooldown. It acts at the start of the round (tick 0), on the units standing in its cells
+ * then: area abilities hit the cells within `radius` of a target cell, `gates` the source
+ * wall's gate cells.
+ */
+export interface BattleAbilityDef {
+  id: BattleAbilityId;
+  name: string;
+  description: string;
+  /** Rounds until it can be used again: used in round r, ready again in round r + cooldown. */
+  cooldown: number;
+  target: 'area' | 'gates';
+  /** area: cells within this distance of the target cell. */
+  radius: number;
+  /** area: the target cell must lie within `range` of the source (its patch center)... */
+  range: number;
+  /**
+   * ...and in line of sight from there (the district's own buildings and walls don't block:
+   * the turret fires over them).
+   */
+  sight: boolean;
+  /** Enemies in the cells: minus this aim for the round. */
+  aimPenalty?: number;
+  /** Enemies in the cells: this many AP fewer next round. */
+  apLoss?: number;
+  /** Enemies in the cells: shots of the ability's side at them get this much more aim. */
+  spotBonus?: number;
+  /** Own units in the cells: this many AP more next round. */
+  apGain?: number;
+  /** The cells (gates) are impassable for the round. */
+  seal?: true;
+}
+
+export const BATTLE_ABILITIES: Record<BattleAbilityId, BattleAbilityDef> = {
+  suppressingFire: {
+    id: 'suppressingFire',
+    name: 'Suppressing fire',
+    description: 'The turret sweeps an area: enemies there aim worse and lose 1 AP next round.',
+    cooldown: 2,
+    target: 'area',
+    radius: 1,
+    range: 9,
+    sight: true,
+    aimPenalty: 25,
+    apLoss: 1,
+  },
+  sealGates: {
+    id: 'sealGates',
+    name: 'Seal gates',
+    description: 'Shield doors close the wall gates: nobody passes them this round.',
+    cooldown: 3,
+    target: 'gates',
+    radius: 0,
+    range: 0,
+    sight: false,
+    seal: true,
+  },
+  spotting: {
+    id: 'spotting',
+    name: 'Spotting',
+    description: 'Crop drones mark an area: your shots at enemies there aim better this round.',
+    cooldown: 2,
+    target: 'area',
+    radius: 2,
+    range: 12,
+    sight: false,
+    spotBonus: 15,
+  },
+  supplyDrop: {
+    id: 'supplyDrop',
+    name: 'Supply drop',
+    description:
+      'Auto haulers bring ammo and power cells: your units there get 1 AP more next round.',
+    cooldown: 3,
+    target: 'area',
+    radius: 1,
+    range: 12,
+    sight: false,
+    apGain: 1,
+  },
+};
+
+export const BATTLE_ABILITY_IDS = Object.keys(BATTLE_ABILITIES) as BattleAbilityId[];
 
 export const PATCH_RULES: {
   terrain: Record<TerrainId, PatchRule>;
@@ -105,11 +192,12 @@ export const PATCH_RULES: {
   },
   district: { buildingRing: 2 },
   upgrade: {
-    perimeterWall: { wall: { ring: 3, gates: 3, gateWidth: 2 } },
-    defenseTurret: { turret: true },
+    perimeterWall: { wall: { ring: 3, gates: 3, gateWidth: 2 }, ability: 'sealGates' },
+    defenseTurret: { turret: true, ability: 'suppressingFire' },
+    // Fusion cell and holo training have no battle role (props only on the globe).
     fusionCell: {},
-    cropDrones: {},
-    autoHaulers: {},
+    cropDrones: { ability: 'spotting' },
+    autoHaulers: { ability: 'supplyDrop' },
     holoTraining: {},
   },
 };
