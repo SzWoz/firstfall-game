@@ -16,7 +16,8 @@ import { buildDistrictError } from '@firstfall/sim/commands';
 import { cellCenter, getGrid, type CellId } from '@firstfall/sim/grid';
 import { reachableTiles } from '@firstfall/sim/movement';
 import { getTerritory, neighborsOf, unitAt, unitsOnPlanet } from '@firstfall/sim/queries';
-import type { PlanetMap } from '@firstfall/sim/types';
+import { districtYield } from '@firstfall/sim/tileStats';
+import type { DistrictId, PlanetMap, Resources } from '@firstfall/sim/types';
 import { useGameStore } from '../store/gameStore';
 import { AdaptiveResolution } from './AdaptiveResolution';
 import { GlobeCameraController } from './planet/cameraController';
@@ -34,6 +35,7 @@ import { Features } from './Features';
 import { Forests } from './Forests';
 import { ShaderWarmup } from './ShaderWarmup';
 import { Structures } from './Structures';
+import { TextSprite } from './TextSprite';
 import { UnitMesh } from './UnitMesh';
 
 /** Cheap hash of the river polylines (paths, widths and water levels). */
@@ -80,13 +82,30 @@ function cachedSurface(map: PlanetMap, signature: string): PlanetSurface {
   return surface;
 }
 
-/** The ring under the pointer; `sinkRef` receives hover changes from the globe. */
+/** Short "+5 food, +1 energy" label for a district yield preview. */
+function yieldLabel(y: Partial<Resources>): string {
+  const parts = (['food', 'materials', 'energy'] as const)
+    .filter((k) => (y[k] ?? 0) !== 0)
+    .map((k) => `${(y[k] ?? 0) > 0 ? '+' : ''}${y[k]} ${k}`);
+  return parts.length ? parts.join(', ') : 'no income';
+}
+
+/**
+ * The ring under the pointer; `sinkRef` receives hover changes from the globe. In build mode,
+ * hovering a valid target also shows what the district would earn there.
+ */
 function HoverRing({
   surface,
   sinkRef,
+  map,
+  buildMode,
+  buildTargets,
 }: {
   surface: PlanetSurface;
   sinkRef: RefObject<(cell: CellId | null) => void>;
+  map: PlanetMap;
+  buildMode: DistrictId | null;
+  buildTargets: ReadonlySet<CellId>;
 }) {
   const [hover, setHover] = useState<CellId | null>(null);
   useLayoutEffect(() => {
@@ -96,8 +115,24 @@ function HoverRing({
     };
   }, [sinkRef]);
   if (hover === null) return null;
+  const preview = buildMode && buildTargets.has(hover) ? buildMode : null;
+  const anchor = preview ? cellAnchor(surface, hover) : null;
+  const scale = modelScale(surface.cellSpacing);
   return (
-    <CellOverlay surface={surface} cells={[hover]} color="#ffffff" opacity={0.5} ring order={4} />
+    <>
+      <CellOverlay surface={surface} cells={[hover]} color="#ffffff" opacity={0.5} ring order={4} />
+      {preview && anchor && (
+        <group position={anchor.position} quaternion={anchor.quaternion} scale={scale}>
+          <TextSprite
+            text={yieldLabel(districtYield(map, hover, preview))}
+            color="#fde68a"
+            height={0.9}
+            position={[0, 2.2, 0]}
+            bold
+          />
+        </group>
+      )}
+    </>
   );
 }
 
@@ -202,6 +237,8 @@ export function PlanetView() {
       .filter((at) => !buildDistrictError(game, { planetId, at, district: buildMode }));
   }, [game, planetId, buildMode, map, territory]);
 
+  const buildTargetSet = useMemo(() => new Set(buildTargets), [buildTargets]);
+
   if (!game || !map || !planetId || !surface) return null;
   const scale = modelScale(surface.cellSpacing);
   const selectedCell = selection?.kind === 'tile' ? selection.at : undefined;
@@ -261,7 +298,13 @@ export function PlanetView() {
           order={3}
         />
       )}
-      <HoverRing surface={surface} sinkRef={hoverSink} />
+      <HoverRing
+        surface={surface}
+        sinkRef={hoverSink}
+        map={map}
+        buildMode={buildMode}
+        buildTargets={buildTargetSet}
+      />
 
       {unitsOnPlanet(game, planetId).map((u) => (
         <UnitMesh

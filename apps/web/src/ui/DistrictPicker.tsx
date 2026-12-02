@@ -12,7 +12,8 @@ export function DistrictPicker() {
   const game = useGameStore((s) => s.game);
   const planetId = useGameStore((s) => s.activePlanetId);
   const selection = useGameStore((s) => s.selection);
-  // The store tracks no hovered cell, so per-tile yields use the selected undeveloped tile.
+  // Before build mode: yields for the selected undeveloped tile. In build mode the globe labels
+  // the hovered target instead (HoverRing in render/PlanetView.tsx).
   const map = game && planetId ? getMap(game, planetId) : undefined;
   const selectedTile = map && selection?.kind === 'tile' ? map.tiles[selection.at] : undefined;
   const target = selectedTile && !selectedTile.ownerCityId ? selectedTile : undefined;
