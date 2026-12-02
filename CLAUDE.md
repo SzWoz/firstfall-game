@@ -120,9 +120,10 @@ In dev builds, the web store is exposed as `window.__firstfall` (`getState()`, `
     Haven photo textures (`apps/web/public/textures/terrain/`, credits in `CREDITS.md`), grouped
     into at most 8 texture sets in `render/terrain/looks.ts`; each terrain maps to one set
     (`TERRAIN_SET`, so a new terrain id won't compile until you pick its set). Districts and their
-    buildings are detailed, animated procedural models (see "Models" below); units and UI stay
-    simple basic geometry. Visual-only code may use `Math.sin`, GLSL noise etc.; it must
-    never feed back into the sim.
+    buildings are detailed, animated procedural models (see "Models" below); every unit is an
+    animated squad of several procedural figures (see "Unit models and animations" below); the
+    UI stays simple. Visual-only code may use `Math.sin`, GLSL noise etc.; it must never feed
+    back into the sim.
 
 ## Packages in detail
 
@@ -181,6 +182,12 @@ apps/web/src/
                    shaders), Model.tsx (draws a ModelSpec, ModelClock), palette.ts (faction
                    colors -> tones), districts.ts (district plates by level), buildings.ts (one
                    model per building and tier), upgrades.ts (upgrade models in the plate gaps)
+  render/units/    unit squads: rig.ts (RigBuilder: figures as bones, skinned and merged per
+                   layer), animations.ts (AnimationId, Pose, clips), marine.ts / crawler.ts (model
+                   + clip set), unitModels.ts (UNIT_MODELS, rig cache, squad scales), squad.ts
+                   (SquadInstance: state machine, blending, hp figures, particles), UnitSquad.tsx,
+                   battleAnim.ts (clip from playback events / cover), dying.ts + DyingUnits.tsx
+                   (death clip of units removed from the map), mapUnit.ts (map placement, walks)
   render/planet/   globe: surface.ts (height/color field from tiles), rivers.ts (river courses
                    splined from map.rivers; carves beds and valleys into the surface), geometry.ts
                    (globe, ocean, river ribbons, grid lines, cell overlays, anchors),
@@ -457,6 +464,51 @@ palette)`) and
   building's color). Check new models up close in the district view and from the normal globe
   view before finishing.
 
+## Unit models and animations
+
+Every unit is drawn as a **squad of several figures** (a marine unit is 5 soldiers, a crawler
+unit a brood of 5 bugs of different sizes), built in code from the same primitives as the
+structures (`ModelBuilder`, layers `body` / `metal` / `glass` / `lights` / `beams`, no
+downloaded model files). Code lives in `apps/web/src/render/units/`.
+
+- **One model per unit type:** `UNIT_MODELS: Record<UnitTypeId, UnitModelDef>` in
+  `unitModels.ts`, so a new unit type won't compile without one. A `UnitModelDef` has its bone
+  roles, `build(tones)` (a `RigBuilder` squad), `base` (pose applied before every clip),
+  `clips`, `fx` (particle bursts: `hurt`, `attack`, `death`, optional `walk`), `colors`
+  (`faction`: painted from the palette tones like the structures; `fauna`: fixed creature
+  colors), `size` and the click target `hit`.
+- **Rig:** each figure is a set of bones (body parts: hips / torso / head / arms / legs / weapon
+  for soldiers, body / abdomen / head / mandibles / claws / six legs for bugs). Each bone's
+  primitives are drawn around its pivot; `RigBuilder` merges the whole squad into one skinned
+  geometry per layer (rigid weights), so a squad costs one draw call per layer and animating it
+  is one transform per bone per frame. Rigs are built once per type and palette and cached
+  (`unitRig`); never rebuild geometry per frame. Figures are authored in meters (a soldier is
+  about 1.8 tall, front +z); `MAP_SQUAD_SCALE` / `BATTLE_SQUAD_SCALE` fit them to the views.
+- **The full clip set is mandatory:** `ClipSet = Record<AnimationId, Clip>` with
+  `idle, walkMap, walkBattle, attackMap, attackBattle, hurt, block, cover, death`
+  (`animations.ts`), so a missing clip doesn't compile. A clip is a pure function of time that
+  writes a figure's pose (`Pose.rot / off / scale` per bone role); it gets `t` (seconds into the
+  clip), `time` (global), a per-figure `seed`, the figure index and the squad size, so figures
+  never move in sync. `ONE_SHOT` gives the one-shot lengths (attacks, hurt, block, death);
+  after one the squad falls back to its rest state (`idle` or `cover`). Clips cross-fade.
+  Fewer figures stand as hp drops (`hpFrac`); fallen figures play `death` and sink away.
+- **Look:** marines are poor colonial line infantry (fatigues, flak vests, visored helmets,
+  rebreathers, backpacks, cheap rifles, mismatched gear, a leader with a radio antenna), not
+  power armor; faction accents from the palette. Fauna are original alien designs. Shooters
+  have a muzzle-flash bone in `lights` (scaled to 0 except while firing), plus smoke; hits show
+  sparks or ichor.
+- **Driving it** (`UnitSquad` props `state`, `stateKey`, `stateAge`, `duration`, `rest`,
+  `hpFrac`, `facing`, `fade`): on the map `UnitMesh` reacts to what it sees change (position →
+  `walkMap` while the squad glides to the new tile, `hasAttacked` set → `attackMap`, hp drop →
+  `hurt`; a removed unit → `death` via `DyingUnits`). In battle `battleAnim.ts` derives the clip
+  from the playback events (move → `walkBattle`, aim / hit / miss by the unit →
+  `attackBattle`, hit on it → `hurt`, miss on it → `block`, death → `death`) and, standing still,
+  `cover` when the sim's `coverAgainst` gives it cover against the nearest enemy, else `idle`.
+  Read rules only through sim helpers; never re-derive them in render code.
+- **Visual only:** squads never read or change game rules beyond static data and read-only
+  sim queries. In dev builds `window.__squads` (by `unitSeed(id)`) shows each squad's clip and
+  history. Check a new unit up close in the battle view and on the globe, with every clip.
+
 ## How to add a tile stat rule or a feature
 
 - A situational stat rule: append a `StatRule` (`applies(ctx)`, `add`, `label`) to `STAT_RULES` in
@@ -511,7 +563,9 @@ palette)`) and
    Make the Train button generic if more than one trainable unit exists (it is hard-wired to Marine
    right now).
    Fauna units: spawn them from `fauna.ts` (e.g. a per-nest spawn table in `data/`).
-4. Give it a look in `apps/web/src/render/UnitMesh.tsx`. Use basic geometry.
+4. Give it a squad model in `UNIT_MODELS` in `apps/web/src/render/units/unitModels.ts` (a
+   `Record<UnitTypeId, …>`, so it won't compile without one) with its full clip set, following
+   "Unit models and animations" above. Map and battle views pick it up.
 5. Add tests for any new rules (combat, movement, AI), and bump `SIM_VERSION`.
 
 ## How to add a new player command
