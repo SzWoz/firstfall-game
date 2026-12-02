@@ -4,20 +4,42 @@
  * Changing anything here changes generated maps: bump SIM_VERSION.
  */
 export const PLANETGEN = {
-  /** Geodesic grid subdivision: 10 * f^2 + 2 cells (16 -> 2562). */
-  gridFrequency: 16,
+  /**
+   * Body sizes as geodesic grid frequencies (10 * f^2 + 2 cells: 16 -> 2562, 28 -> 7842), picked
+   * with the given weights. Cells keep their size, so a bigger body has more cells, not bigger
+   * ones. Keyed by body kind so other kinds (moons) can get their own range.
+   */
+  sizes: {
+    planet: { frequencies: [16, 20, 24, 28], weights: [3, 3, 2, 2] },
+  },
+  /**
+   * The frequency the knobs below are tuned for (the smallest planet). On a body of frequency f
+   * every noise frequency on the unit sphere is multiplied by s = f / baseFrequency (or by
+   * s^continentScale for the continental-scale ones), so mountain ranges, biome patches, coasts
+   * and river wiggles keep their size in cells.
+   */
+  baseFrequency: 16,
+  /** Exponent of s for continental-scale features: continents grow a little with the planet. */
+  continentScale: 0.5,
+  /** Radius of a playable planet in the system view at the base frequency; grows with s. */
+  systemRadius: 0.6,
 
   /** Share of cells below sea level. */
   waterShare: 0.55,
-  /** Continents: one large main landmass, a few secondary ones and small islands. */
+  /**
+   * Continents: one large main landmass, a few secondary ones and small islands. Counts and
+   * radii (chords on the unit sphere) are for the base frequency; on a bigger planet counts are
+   * multiplied by s^countScale and radii by s^-radiusScale. Islands keep their size in cells and
+   * grow in number with the area; secondary continents grow in number and (in cells) in size.
+   */
   continents: {
-    main: { count: 1, radius: [0.75, 0.95] },
-    secondary: { count: [1, 3], radius: [0.35, 0.6] },
-    islands: { count: [3, 6], radius: [0.1, 0.2] },
+    main: { count: 1, radius: [0.75, 0.95], countScale: 0, radiusScale: 0.5 },
+    secondary: { count: [1, 3], radius: [0.35, 0.6], countScale: 1, radiusScale: 0.5 },
+    islands: { count: [3, 6], radius: [0.1, 0.2], countScale: 2, radiusScale: 1 },
   },
   /** How much the continent mask vs. free noise shapes elevation. */
   continentWeight: 0.6,
-  /** Domain warp strength, makes coastlines ragged. */
+  /** Domain warp strength (at the base frequency, divided by s), makes coastlines ragged. */
   warp: 0.3,
 
   /** Shares of land cells that become mountains and hills. */
@@ -40,8 +62,85 @@ export const PLANETGEN = {
   polarTemp: 0.12,
   snowPeakTemp: 0.45,
 
-  /** Share of land cells that carry rivers (picked by drainage area). */
-  riverShare: 0.035,
+  /**
+   * Sub-cell sampling: the continuous field is sampled at the cell center plus one point part-way
+   * towards every corner and every edge midpoint (13 samples per hexagon, 11 per pentagon), all
+   * equally weighted. Each sample is classified on its own and the results are merged per cell.
+   */
+  subcell: {
+    /** How far towards a corner / edge midpoint the outer samples sit (0 = center, 1 = on it). */
+    reach: 0.6,
+    /** A cell is water when at least this share of its samples is below sea level. */
+    waterCover: 0.5,
+    /** Mountains when at least this share of the cell's land is mountain. */
+    mountainCover: 0.5,
+    /** Hills when at least this share of the land is upland (hill or mountain)... */
+    hillCover: 0.5,
+    /** ...or at least this share is mountain (a range flank: mountain mixed with lowland). */
+    mixedMountainCover: 0.2,
+    /** Foothills: a lowland cell next to mountains with this share of near-hill ground. */
+    foothillCover: 0.5,
+  },
+
+  /**
+   * Rivers are traced on a finer internal geodesic lattice (never stored): priority-flood
+   * drainage over the continuous surface height, rain-weighted flow accumulation, then the
+   * highest-flow nodes become river polylines that are smoothed and given gentle meanders.
+   */
+  rivers: {
+    /** Frequency of the internal lattice as a multiple of the grid frequency (keeps it aligned). */
+    latticeScale: 3,
+    /**
+     * Drainage runs over the height plus low-frequency noise of this amplitude (height units) and
+     * frequency, so flow paths curve across gentle slopes instead of running straight.
+     */
+    drainNoise: 0.04,
+    drainNoiseFrequency: 4,
+    /** Share of land lattice nodes that carry a river (picked by accumulated flow). */
+    share: 0.017,
+    /** Headwaters: rivers extend upstream while the flow stays above this share of the cut-off. */
+    headwaterFlow: 0.25,
+    /** Max lattice steps a river extends upstream as headwater. */
+    headwaterSteps: 6,
+    /**
+     * River systems with fewer lattice nodes are dropped, and so are those whose sources all lie
+     * below `minSourceHeight`, unless their discharge is at least `lowlandFlow` times the river
+     * cut-off flow (the big river of a wet plain).
+     */
+    minNodes: 18,
+    minSourceHeight: 0.12,
+    lowlandFlow: 4,
+    /**
+     * Tributaries are kept only with at least this many lattice nodes, at least this share of the
+     * flow at their confluence, and at most this many levels below a main stem (1 = only
+     * tributaries of main stems).
+     */
+    minTributaryNodes: 5,
+    tributaryFlow: 0.1,
+    maxTributaryDepth: 2,
+    /** Rain grows with height (orographic rain): rain *= 1 + orographic * height. */
+    orographic: 2,
+    /** Smoothing passes of a [1/4, 1/2, 1/4] filter over the polyline. */
+    smoothing: 2,
+    /** Large-scale wandering: a smooth warp of the course, amplitude in lattice spacings. */
+    warp: 1.6,
+    warpFrequency: 6,
+    /**
+     * Meanders: wavelength in lattice spacings from the smallest to the widest river, amplitude as
+     * a share of the wavelength, its variation along the course (noise), phase-speed jitter and
+     * the frequency of the phase noise (amplitude noise runs at half of it).
+     */
+    meanderWavelength: [4.5, 10],
+    meanderAmplitude: 0.16,
+    meanderVariation: 0.9,
+    meanderJitter: 0.5,
+    meanderNoiseFrequency: 6,
+    /** Polyline points per meander wavelength. */
+    pointsPerWave: 7,
+    /** Meander amplitude limits: times the bend radius, and times the distance to other rivers. */
+    maxBend: 0.45,
+    clearance: 0.35,
+  },
   /** Water bodies of at most this many cells are lakes (shallow water), larger ones are seas. */
   maxLakeSize: 6,
 

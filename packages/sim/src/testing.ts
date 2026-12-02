@@ -26,7 +26,7 @@ export function makeTestState(opts: { frequency?: number; seed?: number } = {}):
   const cityPos = cellAtDirection(grid, 0.3, 0.05, 1);
   (tiles[cityPos] as Tile).ownerCityId = TEST_CITY;
   return {
-    version: 2,
+    version: 3,
     seed: 'test',
     rngState: opts.seed ?? 1234,
     turn: 1,
@@ -45,7 +45,7 @@ export function makeTestState(opts: { frequency?: number; seed?: number } = {}):
           radius: 1,
           color: '#0f0',
           playable: true,
-          map: { frequency, detailSeed: 1, tiles },
+          map: { frequency, detailSeed: 1, tiles, rivers: [] },
         },
       ],
     },

@@ -1,7 +1,16 @@
-import { OrbitControls, Stars } from '@react-three/drei';
+import { PerspectiveCamera as DefaultCamera, Stars } from '@react-three/drei';
 import { useFrame, useThree } from '@react-three/fiber';
-import { Suspense, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
-import { Vector3, type DirectionalLight } from 'three';
+import {
+  Suspense,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type RefObject,
+} from 'react';
+import { Vector3, type DirectionalLight, type PerspectiveCamera } from 'three';
 import { DISTRICTS } from '@firstfall/sim/data/districts';
 import { buildDistrictError } from '@firstfall/sim/commands';
 import { cellCenter, getGrid, type CellId } from '@firstfall/sim/grid';
@@ -9,98 +18,129 @@ import { reachableTiles } from '@firstfall/sim/movement';
 import { getTerritory, neighborsOf, unitAt, unitsOnPlanet } from '@firstfall/sim/queries';
 import type { PlanetMap } from '@firstfall/sim/types';
 import { useGameStore } from '../store/gameStore';
+import { AdaptiveResolution } from './AdaptiveResolution';
+import { GlobeCameraController } from './planet/cameraController';
 import { CellOverlay } from './planet/CellOverlay';
 import { cellAnchor } from './planet/geometry';
-import { Globe } from './planet/Globe';
+import { Globe, releaseGlobe } from './planet/Globe';
 import { modelScale, structureHeight } from './planet/placement';
-import { createSurface, PLANET_RADIUS } from './planet/surface';
+import {
+  BASE_PLANET_RADIUS,
+  createSurface,
+  planetRadius,
+  type PlanetSurface,
+} from './planet/surface';
+import { ShaderWarmup } from './ShaderWarmup';
 import { Structures } from './Structures';
 import { UnitMesh } from './UnitMesh';
 
+/** Cheap hash of the river polylines (paths, widths and water levels). */
+function riversHash(map: PlanetMap): string {
+  let h = 2166136261;
+  const mix = (v: number) => {
+    h = Math.imul(h ^ Math.round(v * 1e5), 16777619);
+  };
+  for (const r of map.rivers) {
+    mix(r.width.length);
+    for (const v of r.path) mix(v);
+    for (const v of r.width) mix(v);
+    for (const v of r.elevation) mix(v);
+  }
+  return `${map.rivers.length}.${(h >>> 0).toString(36)}`;
+}
+
 /** Everything the globe's look depends on; districts and units don't change the ground. */
 function surfaceSignature(map: PlanetMap): string {
-  return `${map.frequency}:${map.detailSeed}:${map.tiles
-    .map((t) => `${t.terrain}${t.elevation}${t.river ?? ''}`)
+  return `${map.frequency}:${map.detailSeed}:${riversHash(map)}:${map.tiles
+    .map((t) => `${t.terrain}${t.elevation}`)
     .join('|')}`;
 }
 
-const MIN_DISTANCE = PLANET_RADIUS + 3;
-const MAX_DISTANCE = PLANET_RADIUS * 4;
-/** Sun position in camera space: from the upper left at a low angle, so relief casts shading. */
-const SUN_OFFSET = new Vector3(-70, 45, 15);
-/** How far the view tilts towards the horizon at the closest zoom (radians). */
-const MAX_TILT = 1.05;
+/**
+ * Surfaces of the last few planets shown, by signature: coming back from the system view (a new
+ * Canvas) reuses the surface, and with it the globe geometries cached per surface in Globe.
+ */
+const surfaceCache = new Map<string, PlanetSurface>();
+const SURFACE_CACHE_SIZE = 3;
 
-/** Camera rig: orbit the globe, zoom in to play; rotation slows down near the surface. */
+function cachedSurface(map: PlanetMap, signature: string): PlanetSurface {
+  let surface = surfaceCache.get(signature);
+  if (surface) surfaceCache.delete(signature);
+  else surface = createSurface(map);
+  surfaceCache.set(signature, surface);
+  while (surfaceCache.size > SURFACE_CACHE_SIZE) {
+    const oldest = surfaceCache.keys().next().value;
+    if (oldest === undefined) break;
+    const dropped = surfaceCache.get(oldest);
+    surfaceCache.delete(oldest);
+    if (dropped) releaseGlobe(dropped);
+  }
+  return surface;
+}
+
+/** The ring under the pointer; `sinkRef` receives hover changes from the globe. */
+function HoverRing({
+  surface,
+  sinkRef,
+}: {
+  surface: PlanetSurface;
+  sinkRef: RefObject<(cell: CellId | null) => void>;
+}) {
+  const [hover, setHover] = useState<CellId | null>(null);
+  useLayoutEffect(() => {
+    sinkRef.current = setHover;
+    return () => {
+      sinkRef.current = () => {};
+    };
+  }, [sinkRef]);
+  if (hover === null) return null;
+  return (
+    <CellOverlay surface={surface} cells={[hover]} color="#ffffff" opacity={0.5} ring order={4} />
+  );
+}
+
+/**
+ * Sun position in camera space per unit of planet radius: from the upper left at a low angle, so
+ * relief casts shading.
+ */
+const SUN_OFFSET = new Vector3(-70, 45, 15).divideScalar(BASE_PLANET_RADIUS);
+
+/**
+ * Camera rig: a custom controller (see `GlobeCameraController`). Left drag pans the globe under
+ * the cursor, right drag turns and tilts around the focus, the wheel zooms. Starts centered on
+ * the focus cell (the city), north up.
+ */
 function CameraRig({ focus }: { focus: CellId | undefined }) {
-  const controls = useRef<ComponentRef<typeof OrbitControls>>(null);
+  const camera = useThree((s) => s.camera) as PerspectiveCamera;
+  const dom = useThree((s) => s.gl.domElement);
+  const controller = useMemo(() => new GlobeCameraController(camera, dom), [camera, dom]);
+  useEffect(() => controller.attach(), [controller]);
   const sun = useRef<DirectionalLight>(null);
-  const get = useThree((s) => s.get);
   const map = useGameStore(
     (s) => s.game?.system.planets.find((p) => p.id === s.activePlanetId)?.map,
   );
   const frequency = map?.frequency;
+  const R = map ? planetRadius(map) : BASE_PLANET_RADIUS;
 
   useEffect(() => {
     if (frequency === undefined) return;
     const [x, y, z] = focus !== undefined ? cellCenter(getGrid(frequency), focus) : [0, 0, 1];
-    // Look at the focus from above and slightly south, so north stays up.
-    const dir = new Vector3(x, y - 0.25, z).normalize();
-    const { camera } = get();
-    camera.position.copy(dir.multiplyScalar(PLANET_RADIUS * 2.1));
-    camera.lookAt(0, 0, 0);
-    controls.current?.update();
-  }, [get, focus, frequency]);
+    controller.reset(new Vector3(x, y, z), R);
+  }, [controller, focus, frequency, R]);
 
-  // OrbitControls owns an untilted "orbit" pose. Each frame we restore it before the controls
-  // update (priority -2; drei updates the controls at -1), then tilt the rendered pose.
-  // If something else moved the camera since (e.g. refocusing), that new position wins.
-  const orbitPose = useRef<Vector3 | null>(null);
-  const tiltedPose = useRef<Vector3 | null>(null);
-  useFrame(({ camera }) => {
-    if (orbitPose.current && tiltedPose.current?.equals(camera.position))
-      camera.position.copy(orbitPose.current);
-  }, -2);
-
-  useFrame(({ camera }) => {
-    const c = controls.current;
-    if (c) {
-      const height = camera.position.length() - PLANET_RADIUS;
-      c.rotateSpeed = Math.min(1, Math.max(0.05, height / (PLANET_RADIUS * 1.6)));
-      orbitPose.current = camera.position.clone();
-      // Close to the ground, swing the camera around the ground point it looks at, towards the
-      // horizon, so relief is visible and the focus stays in the middle of the screen.
-      const close =
-        1 - Math.min(1, (height - (MIN_DISTANCE - PLANET_RADIUS)) / (PLANET_RADIUS * 0.9));
-      const tilt = MAX_TILT * close ** 1.5;
-      if (tilt > 1e-3) {
-        const pivot = camera.position.clone().setLength(PLANET_RADIUS);
-        const right = new Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
-        camera.position.sub(pivot).applyAxisAngle(right, tilt).add(pivot);
-        camera.lookAt(pivot);
-      }
-      tiltedPose.current = camera.position.clone();
-    }
+  useFrame(({ camera }, dt) => {
+    controller.update(dt);
     // The sun follows the camera from above-left so the visible side is always lit.
     const s = sun.current;
-    if (s) s.position.copy(SUN_OFFSET).applyQuaternion(camera.quaternion).add(camera.position);
+    if (s)
+      s.position
+        .copy(SUN_OFFSET)
+        .multiplyScalar(R)
+        .applyQuaternion(camera.quaternion)
+        .add(camera.position);
   });
 
-  return (
-    <>
-      <OrbitControls
-        ref={controls}
-        makeDefault
-        enablePan={false}
-        enableDamping
-        dampingFactor={0.08}
-        minDistance={MIN_DISTANCE}
-        maxDistance={MAX_DISTANCE}
-        zoomSpeed={0.8}
-      />
-      <directionalLight ref={sun} intensity={3} color="#fff4e0" />
-    </>
-  );
+  return <directionalLight ref={sun} intensity={3} color="#fff4e0" />;
 }
 
 export function PlanetView() {
@@ -109,12 +149,14 @@ export function PlanetView() {
   const selection = useGameStore((s) => s.selection);
   const buildMode = useGameStore((s) => s.buildMode);
   const clickTile = useGameStore((s) => s.clickTile);
-  const [hover, setHover] = useState<CellId | null>(null);
+  // Hover lives in HoverRing, so moving the pointer re-renders only that ring.
+  const hoverSink = useRef<(cell: CellId | null) => void>(() => {});
+  const onCellHover = useCallback((cell: CellId | null) => hoverSink.current(cell), []);
 
   const map = game?.system.planets.find((p) => p.id === planetId)?.map;
   const signature = useMemo(() => (map ? surfaceSignature(map) : ''), [map]);
   const surface = useMemo(
-    () => (map ? createSurface(map) : undefined),
+    () => (map ? cachedSurface(map, signature) : undefined),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- rebuild only when the ground changes
     [signature],
   );
@@ -160,6 +202,9 @@ export function PlanetView() {
 
   return (
     <>
+      <AdaptiveResolution />
+      <ShaderWarmup view="planet" />
+      <DefaultCamera makeDefault position={[0, 0, 42]} fov={45} near={0.1} far={2000} />
       <color attach="background" args={['#02040a']} />
       <Stars radius={400} depth={80} count={6000} factor={6} saturation={0.2} fade speed={0.3} />
       <ambientLight intensity={0.08} />
@@ -167,7 +212,7 @@ export function PlanetView() {
       <CameraRig focus={focusCity?.pos} />
 
       <Suspense fallback={null}>
-        <Globe surface={surface} onCellClick={clickTile} onCellHover={setHover} />
+        <Globe surface={surface} onCellClick={clickTile} onCellHover={onCellHover} />
       </Suspense>
       <Structures
         surface={surface}
@@ -211,16 +256,7 @@ export function PlanetView() {
           order={3}
         />
       )}
-      {hover !== null && (
-        <CellOverlay
-          surface={surface}
-          cells={[hover]}
-          color="#ffffff"
-          opacity={0.5}
-          ring
-          order={4}
-        />
-      )}
+      <HoverRing surface={surface} sinkRef={hoverSink} />
 
       {unitsOnPlanet(game, planetId).map((u) => (
         <UnitMesh

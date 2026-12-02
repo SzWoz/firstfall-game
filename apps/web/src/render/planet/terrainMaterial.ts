@@ -3,13 +3,15 @@
  * stays crisp when zoomed in. Per-vertex weights pick the ground texture sets (see
  * `terrain/looks.ts`), which are sampled triplanar from two texture arrays, with variants
  * alternating in large patches. The shader also exposes rock on steep slopes and high ground,
- * adds a snow line that drops towards the poles, and bump-mapped micro relief. Vertex colors
+ * adds a snow line that drops towards the poles, and bump-mapped micro relief; the `wet`
+ * attribute darkens riverbanks and beds. Vertex colors
  * only show on the sea floor. Visual only.
  */
 import { Color, MeshStandardMaterial } from 'three';
+import { valueNoiseGlsl } from './noiseGlsl';
 import { ROCK_SET, SNOW_SET, TEXTURE_LAYERS, TEXTURE_SETS } from '../terrain/looks';
 import type { GroundTextures } from '../terrain/textureArrays';
-import { LAND_SCALE, PLANET_RADIUS, SET_COUNT } from './surface';
+import { LAND_SCALE, SET_COUNT } from './surface';
 
 const LAYER_COUNT = TEXTURE_LAYERS.length;
 
@@ -18,6 +20,7 @@ const NOISE_GLSL = /* glsl */ `
   varying vec3 vObjNormal;
   varying vec4 vSplatA;
   varying vec4 vSplatB;
+  varying float vWet;
   varying vec3 vObjToView0;
   varying vec3 vObjToView1;
   varying vec3 vObjToView2;
@@ -32,22 +35,7 @@ const NOISE_GLSL = /* glsl */ `
   uniform vec3 uSetTint[${SET_COUNT}];
   uniform float uLayerExposure[${LAYER_COUNT}];
 
-  float ffHash(vec3 p) {
-    p = fract(p * 0.3183099 + 0.1);
-    p *= 17.0;
-    return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
-  }
-  float ffNoise(vec3 x) {
-    vec3 i = floor(x);
-    vec3 f = fract(x);
-    f = f * f * (3.0 - 2.0 * f);
-    return mix(
-      mix(mix(ffHash(i), ffHash(i + vec3(1, 0, 0)), f.x),
-          mix(ffHash(i + vec3(0, 1, 0)), ffHash(i + vec3(1, 1, 0)), f.x), f.y),
-      mix(mix(ffHash(i + vec3(0, 0, 1)), ffHash(i + vec3(1, 0, 1)), f.x),
-          mix(ffHash(i + vec3(0, 1, 1)), ffHash(i + vec3(1, 1, 1)), f.x), f.y),
-      f.z);
-  }
+  ${valueNoiseGlsl('ff')}
   float ffFbm(vec3 p) {
     float s = 0.0;
     float a = 0.5;
@@ -116,7 +104,11 @@ const NOISE_GLSL = /* glsl */ `
   }
 `;
 
-export function createTerrainMaterial(textures: GroundTextures): MeshStandardMaterial {
+/** `radius`: the globe's sea-level radius (PlanetSurface.radius). */
+export function createTerrainMaterial(
+  textures: GroundTextures,
+  radius: number,
+): MeshStandardMaterial {
   const mat = new MeshStandardMaterial({ vertexColors: true, roughness: 0.93, metalness: 0 });
   const pad = (xs: number[]) => [...xs, ...Array<number>(SET_COUNT - xs.length).fill(0)];
   let base = 0;
@@ -124,7 +116,7 @@ export function createTerrainMaterial(textures: GroundTextures): MeshStandardMat
   const tints = TEXTURE_SETS.map((set) => new Color(set.tint));
   while (tints.length < SET_COUNT) tints.push(new Color(1, 1, 1));
   mat.onBeforeCompile = (shader) => {
-    shader.uniforms.uRadius = { value: PLANET_RADIUS };
+    shader.uniforms.uRadius = { value: radius };
     shader.uniforms.uLandScale = { value: LAND_SCALE };
     shader.uniforms.uGroundColor = { value: textures.color };
     shader.uniforms.uGroundNormal = { value: textures.normal };
@@ -140,6 +132,8 @@ export function createTerrainMaterial(textures: GroundTextures): MeshStandardMat
         /* glsl */ `#include <common>
         attribute vec4 splatA;
         attribute vec4 splatB;
+        attribute float wet;
+        varying float vWet;
         varying vec3 vObjPos;
         varying vec3 vObjNormal;
         varying vec4 vSplatA;
@@ -155,6 +149,7 @@ export function createTerrainMaterial(textures: GroundTextures): MeshStandardMat
         vObjNormal = normal;
         vSplatA = splatA;
         vSplatB = splatB;
+        vWet = wet;
         vObjToView0 = normalMatrix[0];
         vObjToView1 = normalMatrix[1];
         vObjToView2 = normalMatrix[2];`,
@@ -170,12 +165,12 @@ export function createTerrainMaterial(textures: GroundTextures): MeshStandardMat
         float ffRel = ffH / uLandScale;
         float ffLat = abs(ffDir.y);
         float ffSlope = 1.0 - dot(normalize(vObjNormal), ffDir);
-        float ffN1 = ffFbm(vObjPos * 1.3);
-        float ffN2 = ffFbm(vObjPos * 6.0);
-        float ffN3 = ffNoise(vObjPos * 28.0);
         vec3 ffCol = diffuseColor.rgb;
         vec3 ffObjN = normalize(vObjNormal);
+        // The sea floor below this keeps its vertex color: no textures or noise there.
         if (ffH > -0.05) {
+          float ffN1 = ffFbm(vObjPos * 1.3);
+          float ffN2 = ffFbm(vObjPos * 6.0);
           float ffW[${SET_COUNT}] = float[${SET_COUNT}](
             vSplatA.x, vSplatA.y, vSplatA.z, vSplatA.w, vSplatB.x, vSplatB.y, vSplatB.z, vSplatB.w);
           float ffLand = step(0.0, ffH);
@@ -183,6 +178,8 @@ export function createTerrainMaterial(textures: GroundTextures): MeshStandardMat
           float rockMask = smoothstep(0.12, 0.3, ffSlope + 0.12 * (ffN1 - 0.5));
           rockMask = ffLand
             * max(rockMask, 0.75 * smoothstep(0.32, 0.55, ffRel + 0.12 * (ffN1 - 0.5)));
+          // Carved river banks stay earthy rather than turning into cliffs.
+          rockMask *= 1.0 - 0.6 * vWet;
           // Snow line: lower towards the poles; snow does not stick to cliffs.
           float snowLine = 0.9 - 0.75 * ffLat * ffLat + 0.12 * (ffN1 - 0.5);
           float snowMask = ffLand * smoothstep(snowLine, snowLine + 0.04, ffRel)
@@ -194,9 +191,12 @@ export function createTerrainMaterial(textures: GroundTextures): MeshStandardMat
             if (i == ${ROCK_SET}) w += rockMask;
             w *= 1.0 - snowMask;
             if (i == ${SNOW_SET}) w += snowMask;
-            vec3 q = vObjPos + float(i) * 11.3;
-            w *= 0.35 + 0.9 * ffFbm(q * 0.9) + 0.25 * ffNoise(q * 4.0);
-            w = w * w;
+            // Most pixels see one or two sets: skip the noise for the rest (their weight is 0).
+            if (w > 0.0) {
+              vec3 q = vObjPos + float(i) * 11.3;
+              w *= 0.35 + 0.9 * ffFbm(q * 0.9) + 0.25 * ffNoise(q * 4.0);
+              w = w * w;
+            }
             ffW[i] = w;
             total += w;
           }
@@ -217,11 +217,19 @@ export function createTerrainMaterial(textures: GroundTextures): MeshStandardMat
             float texMix = smoothstep(-0.05, 0.01, ffH);
             // Large-scale brightness variation hides texture repeats from orbit.
             albedo *= 0.85 + 0.3 * ffN1;
+            // Damp riverbanks: a narrow, slightly darker and greener band.
+            float ffWet = vWet * (0.7 + 0.3 * ffN2);
+            albedo = mix(albedo, albedo * vec3(0.84, 0.9, 0.78), ffWet);
             ffCol = mix(ffCol, albedo, texMix);
             ffObjN = normalize(ffObjN + bend * texMix);
           }
         }
         diffuseColor.rgb = ffCol;`,
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        /* glsl */ `#include <roughnessmap_fragment>
+        roughnessFactor *= 1.0 - 0.15 * vWet;`,
       )
       .replace(
         '#include <normal_fragment_maps>',

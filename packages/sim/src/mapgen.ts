@@ -4,14 +4,17 @@ import { PLANETGEN } from './data/planetgen';
 import {
   cellAtDirection,
   cellCenter,
+  cellCorners,
   cellDistance,
   cellsInRange,
   getGrid,
   type CellId,
   type SphereGrid,
+  type Vec3,
 } from './grid';
 import { makeFractalNoise, makeRidgedNoise } from './noise';
 import { isPassable } from './queries';
+import { traceRivers } from './rivers';
 import { random, randomInt, randomPick, shuffled, type RngHolder } from './rng';
 import type { Planet, PlanetKind, PlanetMap, StarSystem, TerrainId, Tile } from './types';
 
@@ -80,8 +83,8 @@ export function generateStarSystem(rng: RngHolder): { system: StarSystem; startP
   };
 }
 
-function percentile(values: readonly number[], p: number): number {
-  const sorted = values.slice().sort((a, b) => a - b);
+function percentile(values: ArrayLike<number>, p: number): number {
+  const sorted = Float64Array.from(values).sort();
   return sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))] ?? 0;
 }
 
@@ -105,6 +108,31 @@ function randomDirection(rng: RngHolder): [number, number, number] {
   }
 }
 
+/** Kinds of bodies with a surface map; each has its own size range in `PLANETGEN.sizes`. */
+export type BodySizeKind = keyof typeof PLANETGEN.sizes;
+
+/** Picks a body's grid frequency (its size) from the weighted sizes of its kind. */
+export function pickFrequency(rng: RngHolder, kind: BodySizeKind = 'planet'): number {
+  const { frequencies, weights } = PLANETGEN.sizes[kind];
+  const total = weights.reduce((a, w) => a + w, 0);
+  let r = random(rng) * total;
+  for (let i = 0; i < frequencies.length; i++) {
+    r -= weights[i] as number;
+    if (r < 0) return frequencies[i] as number;
+  }
+  return frequencies[frequencies.length - 1] as number;
+}
+
+/** Linear size of a map relative to the smallest planet: frequency / PLANETGEN.baseFrequency. */
+export const sizeScale = (frequency: number) => frequency / PLANETGEN.baseFrequency;
+
+/** Nests on a map of this frequency: more on bigger planets. */
+export const nestCountFor = (frequency: number) =>
+  Math.max(1, Math.round(BALANCE.nestCount * sizeScale(frequency)));
+
+/** Radius of a playable planet in the system view. */
+export const systemRadiusFor = (frequency: number) => PLANETGEN.systemRadius * sizeScale(frequency);
+
 const randomIn = (rng: RngHolder, [lo, hi]: readonly [number, number]) =>
   lo + random(rng) * (hi - lo);
 const countIn = (rng: RngHolder, c: number | readonly [number, number]) =>
@@ -116,16 +144,21 @@ interface Cap {
   r: number;
 }
 
-function makeContinents(rng: RngHolder): Cap[] {
+/** Continent caps; `scale` is the map's linear size (sizeScale). */
+function makeContinents(rng: RngHolder, scale: number): Cap[] {
   const caps: Cap[] = [];
   for (const kind of [
     PLANETGEN.continents.main,
     PLANETGEN.continents.secondary,
     PLANETGEN.continents.islands,
   ]) {
-    const n = countIn(rng, kind.count);
+    const k = scale ** kind.countScale;
+    const count: readonly [number, number] =
+      typeof kind.count === 'number' ? [kind.count, kind.count] : kind.count;
+    const n = countIn(rng, [Math.round(count[0] * k), Math.round(count[1] * k)]);
+    const shrink = scale ** -kind.radiusScale;
     for (let i = 0; i < n; i++)
-      caps.push({ c: randomDirection(rng), r: randomIn(rng, kind.radius) });
+      caps.push({ c: randomDirection(rng), r: randomIn(rng, kind.radius) * shrink });
   }
   return caps;
 }
@@ -141,20 +174,27 @@ function continentMask(caps: readonly Cap[], x: number, y: number, z: number): n
   return clamp01(m);
 }
 
+type Relief = 'low' | 'hill' | 'mountain';
+
 interface Cell {
   id: CellId;
   x: number;
   y: number;
   z: number;
-  /** Raw generator elevation. */
-  elev: number;
-  /** Height above sea level normalized to [0, 1] for land; 0 for water. */
+  /** This cell's samples are [s0, s1) in the sample arrays. */
+  s0: number;
+  s1: number;
+  /** Share of the cell's samples below sea level. */
+  waterFrac: number;
+  /** Means over the cell's land samples: height above sea in [0, 1], temperature, moisture. */
   land: number;
-  /** Depth below sea level normalized to [0, 1] for water; 0 for land. */
-  depth: number;
-  mountain: number;
   temp: number;
   moist: number;
+  /** Mean depth below sea in [0, 1] over all samples (land samples count as 0). */
+  depth: number;
+  /** Merged relief class, and the mean relative height within it in [0, 1]. */
+  relief: Relief;
+  rel: number;
   terrain: TerrainId;
 }
 
@@ -199,95 +239,52 @@ function components(grid: SphereGrid, cells: Cell[], inGroup: (c: Cell) => boole
   return out;
 }
 
-/**
- * Drainage by priority flood from the sea: every land cell gets a downstream neighbor such that
- * following them always reaches water (pits are filled implicitly). Returns `down` per cell
- * (-1 for water) and land cells from lowest to highest filled level.
- */
-function drainage(grid: SphereGrid, cells: Cell[], height: number[]) {
-  const down = new Array<number>(cells.length).fill(-1);
-  const visited = new Uint8Array(cells.length);
-  const order: CellId[] = [];
-  // Small binary heap of [level, cell] ordered by level then id.
-  const heap: [number, CellId][] = [];
-  const less = (a: [number, CellId], b: [number, CellId]) =>
-    a[0] < b[0] || (a[0] === b[0] && a[1] < b[1]);
-  const push = (item: [number, CellId]) => {
-    heap.push(item);
-    for (let i = heap.length - 1; i > 0;) {
-      const p = (i - 1) >> 1;
-      if (!less(heap[i] as [number, CellId], heap[p] as [number, CellId])) break;
-      [heap[i], heap[p]] = [heap[p] as [number, CellId], heap[i] as [number, CellId]];
-      i = p;
-    }
-  };
-  const pop = () => {
-    const top = heap[0] as [number, CellId];
-    const last = heap.pop() as [number, CellId];
-    if (heap.length > 0) {
-      heap[0] = last;
-      for (let i = 0; ;) {
-        const l = 2 * i + 1;
-        let m = i;
-        if (l < heap.length && less(heap[l] as [number, CellId], heap[m] as [number, CellId]))
-          m = l;
-        if (
-          l + 1 < heap.length &&
-          less(heap[l + 1] as [number, CellId], heap[m] as [number, CellId])
-        )
-          m = l + 1;
-        if (m === i) break;
-        [heap[i], heap[m]] = [heap[m] as [number, CellId], heap[i] as [number, CellId]];
-        i = m;
-      }
-    }
-    return top;
-  };
-  for (const c of cells) {
-    if (!isWaterId(c.terrain)) continue;
-    visited[c.id] = 1;
-    push([-1, c.id]);
-  }
-  while (heap.length > 0) {
-    const [level, cur] = pop();
-    if (!isWaterId((cells[cur] as Cell).terrain)) order.push(cur);
-    for (const n of grid.neighbors[cur] as CellId[]) {
-      if (visited[n]) continue;
-      visited[n] = 1;
-      down[n] = cur;
-      push([Math.max(level, height[n] as number), n]);
-    }
-  }
-  return { down, order };
+const smooth01 = (t: number) => {
+  const u = clamp01(t);
+  return u * u * (3 - 2 * u);
+};
+
+/** Point `reach` of the way from `a` towards `b`, back on the unit sphere. */
+function towards(a: Vec3, b: Vec3, reach: number): Vec3 {
+  const x = a[0] + (b[0] - a[0]) * reach;
+  const y = a[1] + (b[1] - a[1]) * reach;
+  const z = a[2] + (b[2] - a[2]) * reach;
+  const len = Math.sqrt(x * x + y * y + z * z);
+  return [x / len, y / len, z / len];
 }
 
 /**
  * Earth-like terrain on the sphere. A continuous field (continent caps + domain-warped fractal
  * noise for elevation, ridged multifractal noise for mountain ranges, latitude and altitude for
- * temperature, noise and distance to water for moisture) is sampled at every cell center and
- * classified with percentile thresholds. Rivers follow the drainage network down to the sea.
+ * temperature, noise and distance to water for moisture) is sampled at several points inside
+ * every cell. Each sample is classified with percentile thresholds (water/land, mountain/hill/
+ * lowland, biome) and the samples are merged into the cell's single terrain by area-share rules
+ * (`PLANETGEN.subcell`). Rivers are polylines traced over the continuous field (rivers.ts).
  */
 function generateTerrain(rng: RngHolder, frequency: number): PlanetMap {
   const grid = getGrid(frequency);
-  const caps = makeContinents(rng);
-  const seeds = Array.from({ length: 8 }, () => randomSeed(rng));
-  const elevNoise = makeFractalNoise(seeds[0] as number, { frequency: 1.4, octaves: 6 });
-  const warpX = makeFractalNoise(seeds[1] as number, { frequency: 1.1, octaves: 3 });
-  const warpY = makeFractalNoise(seeds[2] as number, { frequency: 1.1, octaves: 3 });
-  const warpZ = makeFractalNoise(seeds[3] as number, { frequency: 1.1, octaves: 3 });
+  // Bigger planets: features keep their size in cells (see PLANETGEN.baseFrequency).
+  const s = sizeScale(frequency);
+  const sc = s ** PLANETGEN.continentScale;
+  const caps = makeContinents(rng, s);
+  const seeds = Array.from({ length: 9 }, () => randomSeed(rng));
+  const elevNoise = makeFractalNoise(seeds[0] as number, { frequency: 1.4 * sc, octaves: 6 });
+  const warpX = makeFractalNoise(seeds[1] as number, { frequency: 1.1 * s, octaves: 3 });
+  const warpY = makeFractalNoise(seeds[2] as number, { frequency: 1.1 * s, octaves: 3 });
+  const warpZ = makeFractalNoise(seeds[3] as number, { frequency: 1.1 * s, octaves: 3 });
   const ridgeNoise = makeRidgedNoise(seeds[4] as number, {
-    frequency: PLANETGEN.ridgeFrequency,
+    frequency: PLANETGEN.ridgeFrequency * s,
     octaves: PLANETGEN.ridgeOctaves,
   });
-  const moistNoise = makeFractalNoise(seeds[5] as number, { frequency: 1.3, octaves: 4 });
-  const tempNoise = makeFractalNoise(seeds[6] as number, { frequency: 1.2, octaves: 2 });
-  const beachNoise = makeFractalNoise(seeds[7] as number, { frequency: 4, octaves: 1 });
+  const moistNoise = makeFractalNoise(seeds[5] as number, { frequency: 1.3 * s, octaves: 4 });
+  const tempNoise = makeFractalNoise(seeds[6] as number, { frequency: 1.2 * s, octaves: 2 });
+  const beachNoise = makeFractalNoise(seeds[7] as number, { frequency: 4 * s, octaves: 1 });
+  const riverSeed = seeds[8] as number;
   const detailSeed = randomSeed(rng);
 
-  const cells: Cell[] = [];
-  for (let id = 0; id < grid.cellCount; id++) {
-    const [x, y, z] = cellCenter(grid, id);
-    const w = PLANETGEN.warp;
+  /** Raw elevation and ridge value of the continuous field at a unit-sphere point. */
+  const fieldAt = (x: number, y: number, z: number): [elev: number, ridge: number] => {
+    const w = PLANETGEN.warp / s;
     let wx = x + w * warpX(x, y, z);
     let wy = y + w * warpY(x, y, z);
     let wz = z + w * warpZ(x, y, z);
@@ -298,78 +295,185 @@ function generateTerrain(rng: RngHolder, frequency: number): PlanetMap {
     const cw = PLANETGEN.continentWeight;
     const elev = cw * continentMask(caps, wx, wy, wz) + (1 - cw) * (0.5 + 0.5 * elevNoise(x, y, z));
     // Ranges follow the warped ridge lines, so they bend with the coastlines.
-    const ridge = ridgeNoise(wx, wy, wz);
+    return [elev, ridgeNoise(wx, wy, wz)];
+  };
+
+  // Samples: the center plus points part-way towards every corner and every edge midpoint.
+  const S = PLANETGEN.subcell;
+  const sx: number[] = [];
+  const sy: number[] = [];
+  const sz: number[] = [];
+  const cells: Cell[] = [];
+  const addSample = (p: Vec3) => {
+    sx.push(p[0]);
+    sy.push(p[1]);
+    sz.push(p[2]);
+  };
+  for (let id = 0; id < grid.cellCount; id++) {
+    const center = cellCenter(grid, id);
+    const corners = cellCorners(grid, id);
+    const s0 = sx.length;
+    addSample(center);
+    for (const k of corners) addSample(towards(center, k, S.reach));
+    corners.forEach((a, k) => {
+      const b = corners[(k + 1) % corners.length] as Vec3;
+      const mid: Vec3 = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2];
+      addSample(towards(center, mid, S.reach));
+    });
     cells.push({
       id,
-      x,
-      y,
-      z,
-      elev,
+      x: center[0],
+      y: center[1],
+      z: center[2],
+      s0,
+      s1: sx.length,
+      waterFrac: 0,
       land: 0,
-      depth: 0,
-      mountain: ridge,
       temp: 0,
       moist: 0,
+      depth: 0,
+      relief: 'low',
+      rel: 0,
       terrain: 'plains',
     });
   }
+  const count = sx.length;
+  const elev = new Float64Array(count);
+  const ridge = new Float64Array(count);
+  for (let i = 0; i < count; i++) {
+    const [e, r] = fieldAt(sx[i] as number, sy[i] as number, sz[i] as number);
+    elev[i] = e;
+    ridge[i] = r;
+  }
 
-  // Sea level.
-  const elevs = cells.map((c) => c.elev);
-  const seaLevel = percentile(elevs, PLANETGEN.waterShare);
-  const maxElev = Math.max(...elevs);
-  const minElev = Math.min(...elevs);
+  // Sea level by sample area; a cell is water when enough of it is below sea level.
+  const seaLevel = percentile(elev, PLANETGEN.waterShare);
+  let maxElev = -Infinity;
+  let minElev = Infinity;
+  for (const e of elev) {
+    maxElev = Math.max(maxElev, e);
+    minElev = Math.min(minElev, e);
+  }
+  const landOf = (e: number) => Math.max(0, (e - seaLevel) / Math.max(1e-6, maxElev - seaLevel));
+  const depthOf = (e: number) => Math.max(0, (seaLevel - e) / Math.max(1e-6, seaLevel - minElev));
+  const wet = (i: number) => (elev[i] as number) < seaLevel;
+  const sampleLand = new Float64Array(count);
+  for (let i = 0; i < count; i++) sampleLand[i] = landOf(elev[i] as number);
   for (const c of cells) {
-    if (c.elev < seaLevel) {
-      c.terrain = 'deepWater';
-      c.depth = (seaLevel - c.elev) / Math.max(1e-6, seaLevel - minElev);
-    } else c.land = (c.elev - seaLevel) / Math.max(1e-6, maxElev - seaLevel);
+    let w = 0;
+    let depth = 0;
+    for (let i = c.s0; i < c.s1; i++) {
+      if (!wet(i)) continue;
+      w++;
+      depth += depthOf(elev[i] as number);
+    }
+    c.waterFrac = w / (c.s1 - c.s0);
+    c.depth = depth / (c.s1 - c.s0);
+    if (c.waterFrac >= S.waterCover) c.terrain = 'deepWater';
   }
   const land = cells.filter((c) => c.terrain !== 'deepWater');
+  /** The land samples of a land cell (all of them if, unusually, none is above sea level). */
+  const landSamples = (c: Cell): number[] => {
+    const out: number[] = [];
+    for (let i = c.s0; i < c.s1; i++) if (!wet(i)) out.push(i);
+    if (out.length === 0) for (let i = c.s0; i < c.s1; i++) out.push(i);
+    return out;
+  };
+  const cellSamples = new Map<CellId, number[]>();
+  for (const c of land) cellSamples.set(c.id, landSamples(c));
+  const samplesOf = (c: Cell) => cellSamples.get(c.id) as number[];
+  const mean = (ids: readonly number[], f: (i: number) => number) =>
+    ids.reduce((a, i) => a + f(i), 0) / Math.max(1, ids.length);
+  for (const c of land) c.land = mean(samplesOf(c), (i) => sampleLand[i] as number);
 
   // Mountain ranges: ridge crests weighted by altitude; never right at the shore.
-  for (const c of land) {
-    const rw = PLANETGEN.ridgeWeight;
-    c.mountain =
-      c.land < 0.06 ? 0 : (1 - rw) * c.land + rw * c.mountain ** PLANETGEN.ridgeSharpness;
-  }
-  const scores = land.map((c) => c.mountain);
+  const rw = PLANETGEN.ridgeWeight;
+  const scoreOf = (landH: number, r: number) =>
+    landH < 0.06 ? 0 : (1 - rw) * landH + rw * r ** PLANETGEN.ridgeSharpness;
+  const score = new Float64Array(count);
+  for (let i = 0; i < count; i++) score[i] = scoreOf(sampleLand[i] as number, ridge[i] as number);
+  const scores = land.flatMap((c) => samplesOf(c).map((i) => score[i] as number));
   const mountainLevel = percentile(scores, 1 - PLANETGEN.mountainShare);
   const hillLevel = percentile(scores, 1 - PLANETGEN.mountainShare - PLANETGEN.hillShare);
-  const maxScore = Math.max(...scores);
-  for (const c of land) if (c.mountain >= mountainLevel) c.terrain = 'mountains';
+  const footLevel = hillLevel * 0.85;
+  const maxScore = scores.reduce((a, b) => Math.max(a, b), 0);
+  const relTo = (s: number, lo: number) => clamp01((s - lo) / Math.max(1e-6, maxScore - lo));
+  const footShare = new Map<CellId, number>();
   for (const c of land) {
-    if (c.terrain !== 'plains') continue;
-    const nearMountain = (grid.neighbors[c.id] as CellId[]).some(
-      (n) => (cells[n] as Cell).terrain === 'mountains',
-    );
-    // Hills foot the ranges, and also form on their own as rolling uplands.
-    if (c.mountain >= hillLevel || (nearMountain && c.mountain >= hillLevel * 0.85))
+    const ids = samplesOf(c);
+    const mountainIds = ids.filter((i) => (score[i] as number) >= mountainLevel);
+    const uplandIds = ids.filter((i) => (score[i] as number) >= hillLevel);
+    const m = mountainIds.length / ids.length;
+    const u = uplandIds.length / ids.length;
+    footShare.set(c.id, ids.filter((i) => (score[i] as number) >= footLevel).length / ids.length);
+    if (m >= S.mountainCover) {
+      c.relief = 'mountain';
+      c.terrain = 'mountains';
+      c.rel = mean(mountainIds, (i) => relTo(score[i] as number, mountainLevel));
+    } else if (u >= S.hillCover || m >= S.mixedMountainCover) {
+      c.relief = 'hill';
       c.terrain = 'hills';
+      c.rel = mean(uplandIds, (i) => relTo(score[i] as number, hillLevel));
+    }
+  }
+  // Foothills: low ground rising towards a range.
+  for (const c of land) {
+    if (c.relief !== 'low' || (footShare.get(c.id) as number) < S.foothillCover) continue;
+    const nearMountain = (grid.neighbors[c.id] as CellId[]).some(
+      (n) => (cells[n] as Cell).relief === 'mountain',
+    );
+    if (!nearMountain) continue;
+    c.relief = 'hill';
+    c.terrain = 'hills';
   }
 
   // Temperature: warm equator, cold poles, colder with altitude, a little regional noise.
-  for (const c of cells) {
-    c.temp = 1 - c.y * c.y - 0.3 * c.land + 0.1 * tempNoise(c.x, c.y, c.z);
+  const temp = new Float64Array(count);
+  for (let i = 0; i < count; i++) {
+    const x = sx[i] as number;
+    const y = sy[i] as number;
+    const z = sz[i] as number;
+    temp[i] = 1 - y * y - 0.3 * (sampleLand[i] as number) + 0.1 * tempNoise(x, y, z);
   }
+  for (const c of land) c.temp = mean(samplesOf(c), (i) => temp[i] as number);
 
-  // Moisture: regional noise plus proximity to water.
+  // Moisture: regional noise plus proximity to water (water slivers in a cell count a little).
   const waterDist = distanceFrom(grid, cells, (c) => isWaterId(c.terrain));
+  const moistAt = new Float64Array(count);
   for (const c of land) {
-    const d = waterDist[c.id] as number;
-    c.moist = 0.65 * (0.5 + 0.5 * moistNoise(c.x, c.y, c.z)) + 0.35 * clamp01(1 - (d - 1) / 6);
+    const d = (waterDist[c.id] as number) - c.waterFrac;
+    for (const i of samplesOf(c)) {
+      const n = moistNoise(sx[i] as number, sy[i] as number, sz[i] as number);
+      moistAt[i] = 0.65 * (0.5 + 0.5 * n) + 0.35 * clamp01(1 - (d - 1) / 6);
+    }
+    c.moist = mean(samplesOf(c), (i) => moistAt[i] as number);
   }
 
-  // Lowland biomes by moisture.
+  // Lowland biomes: classify every lowland sample by moisture, then the cell takes the biome
+  // covering most of it.
   const lowland = land.filter((c) => c.terrain === 'plains');
-  const moist = lowland.map((c) => c.moist);
+  const lowSamples = lowland.flatMap((c) => samplesOf(c));
+  const moist = lowSamples.map((i) => moistAt[i] as number);
   const forestLevel = percentile(moist, 1 - PLANETGEN.forestShare - PLANETGEN.swampShare);
   const swampLevel = percentile(moist, 1 - PLANETGEN.swampShare);
   const desertLevel = percentile(moist, PLANETGEN.desertShare);
+  const biomeOf = (i: number): TerrainId => {
+    const m = moistAt[i] as number;
+    if (m >= swampLevel && (sampleLand[i] as number) < 0.35 && (temp[i] as number) > 0.4)
+      return 'swamp';
+    if (m >= forestLevel) return 'forest';
+    if (m <= desertLevel && (temp[i] as number) > 0.6) return 'sand';
+    return 'plains';
+  };
   for (const c of lowland) {
-    if (c.moist >= swampLevel && c.land < 0.35 && c.temp > 0.4) c.terrain = 'swamp';
-    else if (c.moist >= forestLevel) c.terrain = 'forest';
-    else if (c.moist <= desertLevel && c.temp > 0.6) c.terrain = 'sand';
+    const votes = new Map<TerrainId, number>();
+    for (const i of samplesOf(c)) {
+      const b = biomeOf(i);
+      votes.set(b, (votes.get(b) ?? 0) + 1);
+    }
+    let best: TerrainId = 'plains';
+    for (const t of FLAT_BIOMES) if ((votes.get(t) ?? 0) > (votes.get(best) ?? 0)) best = t;
+    c.terrain = best;
   }
 
   // Smooth lowland biomes: a cell surrounded mostly by another flat biome joins it.
@@ -396,9 +500,11 @@ function generateTerrain(rng: RngHolder, frequency: number): PlanetMap {
     if (beachNoise(c.x, c.y, c.z) > 0.1) c.terrain = 'sand';
   }
 
-  // Cold: polar caps and snowy peaks.
+  // Cold: polar caps (most of the cell is polar) and snowy peaks.
   for (const c of land) {
-    if (c.temp < PLANETGEN.polarTemp) c.terrain = 'snow';
+    const ids = samplesOf(c);
+    const polar = ids.filter((i) => (temp[i] as number) < PLANETGEN.polarTemp).length;
+    if (polar / ids.length >= 0.5) c.terrain = 'snow';
     else if (c.terrain === 'mountains' && c.temp < PLANETGEN.snowPeakTemp) c.terrain = 'snow';
   }
 
@@ -408,38 +514,39 @@ function generateTerrain(rng: RngHolder, frequency: number): PlanetMap {
     for (const c of body) c.terrain = 'water';
   }
 
-  // Surface height per cell: sea floor below 0, lowland 0..0.2, hills ~0.25..0.4,
-  // mountains 0.45..1 by how high they score within the range.
+  // Surface height per cell from its samples: sea floor below 0 (by mean depth), lowland
+  // 0.01..0.19 (by mean height, water slivers pull coasts down), hills 0.2..0.4 and mountains
+  // 0.45..1 by how high their upland / mountain samples score within the range.
   const height = cells.map((c) => {
     if (isWaterId(c.terrain)) return -Math.max(0.04, c.depth);
-    let h = 0.02 + 0.16 * c.land;
-    const rel = clamp01((c.mountain - hillLevel) / Math.max(1e-6, maxScore - hillLevel));
-    if (c.terrain === 'hills') h = Math.max(h, 0.2 + 0.2 * rel);
-    else if (c.terrain === 'mountains' || (c.terrain === 'snow' && c.mountain >= mountainLevel))
-      h = Math.max(
-        h,
-        0.45 +
-          0.55 * clamp01((c.mountain - mountainLevel) / Math.max(1e-6, maxScore - mountainLevel)),
-      );
-    return Math.min(1, h);
+    let base = 0;
+    for (let i = c.s0; i < c.s1; i++) if (!wet(i)) base += 0.02 + 0.16 * (sampleLand[i] as number);
+    const h = Math.min(0.19, Math.max(0.01, base / (c.s1 - c.s0)));
+    if (c.relief === 'hill') return Math.max(h, 0.2 + 0.2 * c.rel);
+    if (c.relief === 'mountain') return Math.min(1, 0.45 + 0.55 * c.rel);
+    return h;
   });
 
-  // Rivers: cells draining the largest (rain-weighted) area flow down to the sea.
-  const { down, order } = drainage(grid, cells, height);
-  const flow = new Array<number>(cells.length).fill(0);
-  for (let i = order.length - 1; i >= 0; i--) {
-    const c = cells[order[i] as CellId] as Cell;
-    flow[c.id] = (flow[c.id] as number) + 0.4 + c.moist;
-    const d = down[c.id] as number;
-    if (d >= 0) flow[d] = (flow[d] as number) + (flow[c.id] as number);
-  }
-  const landFlow = order.map((id) => flow[id] as number);
-  const riverLevel = percentile(landFlow, 1 - PLANETGEN.riverShare);
-  const river = new Map<CellId, CellId>();
-  for (const id of order) {
-    if ((flow[id] as number) >= riverLevel) river.set(id, down[id] as number);
-  }
-  for (const [id] of river) (cells[id] as Cell).terrain = 'water';
+  // Rivers over the continuous surface: the same height bands as the cells, but smooth.
+  const { rivers, cells: riverCells } = traceRivers({
+    grid,
+    scale: s,
+    seed: riverSeed,
+    isWater: (id) => isWaterId((cells[id] as Cell).terrain),
+    rain: (id) => 0.4 + (cells[id] as Cell).moist,
+    height: (x, y, z) => {
+      const [e, r] = fieldAt(x, y, z);
+      const l = landOf(e);
+      const s = scoreOf(l, r);
+      return (
+        0.02 +
+        0.16 * l +
+        0.25 * smooth01((s - footLevel) / Math.max(1e-6, mountainLevel - footLevel)) +
+        0.55 * smooth01((s - mountainLevel) / Math.max(1e-6, maxScore - mountainLevel))
+      );
+    },
+  });
+  const hasRiver = new Set(riverCells);
 
   const tiles: Tile[] = cells.map((c) => {
     const tile: Tile = {
@@ -447,15 +554,10 @@ function generateTerrain(rng: RngHolder, frequency: number): PlanetMap {
       terrain: c.terrain,
       elevation: round3(height[c.id] as number),
     };
-    const to = river.get(c.id);
-    if (to !== undefined) {
-      tile.river = to;
-      // Rivers cut slightly into the land around them.
-      tile.elevation = round3(Math.max(0.01, tile.elevation * 0.8));
-    }
+    if (hasRiver.has(c.id)) tile.hasRiver = true;
     return tile;
   });
-  return { frequency, detailSeed, tiles };
+  return { frequency, detailSeed, tiles, rivers };
 }
 
 /** Cells reachable from `from` over passable terrain. */
@@ -513,17 +615,15 @@ function placeNests(rng: RngHolder, map: PlanetMap, start: CellId): void {
       .filter(
         (t) =>
           (t.terrain === 'plains' || t.terrain === 'forest' || t.terrain === 'swamp') &&
-          cellDistance(grid, t.cell, start) >= BALANCE.minNestDistanceFromCity,
+          // From the start: one cached BFS instead of one per candidate.
+          cellDistance(grid, start, t.cell) >= BALANCE.minNestDistanceFromCity,
       ),
   );
+  const nestCount = nestCountFor(map.frequency);
   const placed: CellId[] = [];
-  for (
-    let spacing = BALANCE.minNestSpacing;
-    spacing >= 1 && placed.length < BALANCE.nestCount;
-    spacing--
-  ) {
+  for (let spacing = BALANCE.minNestSpacing; spacing >= 1 && placed.length < nestCount; spacing--) {
     for (const t of candidates) {
-      if (placed.length >= BALANCE.nestCount) break;
+      if (placed.length >= nestCount) break;
       if (placed.some((p) => cellDistance(grid, p, t.cell) < spacing)) continue;
       placed.push(t.cell);
     }
@@ -535,9 +635,11 @@ function placeNests(rng: RngHolder, map: PlanetMap, start: CellId): void {
   }
 }
 
-/** Generates a playable planet surface and the city start cell. */
-export function generatePlanetMap(rng: RngHolder): { map: PlanetMap; start: CellId } {
-  const frequency = PLANETGEN.gridFrequency;
+/** Generates a playable planet surface of the given grid frequency and the city start cell. */
+export function generatePlanetMap(
+  rng: RngHolder,
+  frequency: number,
+): { map: PlanetMap; start: CellId } {
   for (const strict of [true, false]) {
     for (let attempt = 0; attempt < 8; attempt++) {
       const map = generateTerrain(rng, frequency);
@@ -555,7 +657,6 @@ export function generatePlanetMap(rng: RngHolder): { map: PlanetMap; start: Cell
     const t = map.tiles[c] as Tile;
     t.terrain = 'plains';
     t.elevation = 0.05;
-    delete t.river;
   }
   placeNests(rng, map, start);
   return { map, start };

@@ -2,6 +2,10 @@ import type { Resources } from '../types';
 
 /** Global tuning constants. Keep gameplay numbers here or in the other data files, not in sim code. */
 export const BALANCE = {
+  /**
+   * Nests on the smallest planet. A bigger planet gets round(nestCount * s) nests, s being its
+   * linear size (frequency / PLANETGEN.baseFrequency); distances below are in cells.
+   */
   nestCount: 3,
   minNestDistanceFromCity: 7,
   minNestSpacing: 5,

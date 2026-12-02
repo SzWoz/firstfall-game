@@ -1,5 +1,6 @@
 import { Canvas } from '@react-three/fiber';
 import { useEffect } from 'react';
+import { canvasDpr } from './render/AdaptiveResolution';
 import { PlanetView } from './render/PlanetView';
 import { SystemView } from './render/SystemView';
 import { useGameStore } from './store/gameStore';
@@ -22,16 +23,11 @@ export function App() {
 
   return (
     <div className="game">
-      {/* Separate Canvas per view so each gets a fresh camera. */}
-      <Canvas
-        key={view}
-        camera={
-          view === 'planet'
-            ? { position: [0, 0, 42], fov: 45, near: 0.1, far: 2000 }
-            : { position: [0, 32, 38], fov: 50 }
-        }
-        onPointerMissed={clearSelection}
-      >
+      {/*
+        One canvas (one WebGL context) for both views: switching views keeps the compiled
+        shaders, textures and uploaded globe meshes. Each view brings its own camera.
+      */}
+      <Canvas dpr={canvasDpr()} onPointerMissed={clearSelection}>
         {view === 'planet' ? <PlanetView /> : <SystemView />}
       </Canvas>
       <HUD />

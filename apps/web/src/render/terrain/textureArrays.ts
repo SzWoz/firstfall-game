@@ -2,15 +2,15 @@
  * Packs the ground photos into two texture arrays (color and normal), one layer per variant, so
  * the globe shader can blend any of them with just two samplers.
  */
-import { useTexture } from '@react-three/drei';
-import { useEffect, useMemo } from 'react';
+import { useLoader } from '@react-three/fiber';
+import { useMemo } from 'react';
 import {
   DataArrayTexture,
+  ImageLoader,
   LinearMipmapLinearFilter,
   NoColorSpace,
   RepeatWrapping,
   SRGBColorSpace,
-  type Texture,
 } from 'three';
 import { TEXTURE_LAYERS, textureUrl } from './looks';
 
@@ -45,16 +45,21 @@ export interface GroundTextures {
   normal: DataArrayTexture;
 }
 
+const packedCache = new WeakMap<HTMLImageElement, GroundTextures>();
+
 /** Loads every variant (suspends until loaded) and returns the packed arrays. */
 export function useGroundTextures(): GroundTextures {
   const urls = useMemo(
     () => TEXTURE_LAYERS.flatMap((l) => [textureUrl(l.id, 'diff'), textureUrl(l.id, 'nor')]),
     [],
   );
-  const loaded = useTexture(urls) as Texture[];
+  // Plain images (not textures): only the packed arrays go to the GPU.
+  const images = useLoader(ImageLoader, urls) as HTMLImageElement[];
   const arrays = useMemo(() => {
-    const images = loaded.map((t) => t.image as CanvasImageSource);
-    return {
+    // Loads are cached by URL, so a remounted globe reuses the packed arrays.
+    const cached = packedCache.get(images[0] as HTMLImageElement);
+    if (cached) return cached;
+    const packed = {
       color: pack(
         images.filter((_, i) => i % 2 === 0),
         true,
@@ -64,13 +69,10 @@ export function useGroundTextures(): GroundTextures {
         false,
       ),
     };
-  }, [loaded]);
-  useEffect(
-    () => () => {
-      arrays.color.dispose();
-      arrays.normal.dispose();
-    },
-    [arrays],
-  );
+    packedCache.set(images[0] as HTMLImageElement, packed);
+    return packed;
+  }, [images]);
+  // Never disposed: they stay on the GPU while the canvas lives, so the globe shows again
+  // without re-uploading them (and the canvas's context takes them along when it goes).
   return arrays;
 }
