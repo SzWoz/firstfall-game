@@ -155,7 +155,7 @@ packages/sim/src/
                 planetgen.ts (all planet generator knobs, incl. the planet sizes and features),
                 features.ts (resource features), resources.ts (resource ids and names), tileStats.ts (stat defs, terrain base stats,
                 STAT_RULES), buildings.ts (buildings that stand in district slots),
-                battlefield.ts (OBSTACLES and PATCH_RULES for battlefields)
+                battlefield.ts (OBSTACLES, PATCH_RULES and BATTLE_ABILITIES for battlefields)
 
 packages/protocol/src/index.ts   GameActionSchema, CreateGameBodySchema, PostActionsBodySchema,
                                  GameSummary/GameDetail/PostActionsResponse, ApiError codes
@@ -354,7 +354,19 @@ Every error body has the `ApiError` shape `{ error, code, failedAt?, seq? }`.
   entering the patch takes one auto shot per round per turret, and the map turret stays silent
   while its patch is in a battle. A nest battle broods (`NEST_LEVELS.broodEvery` / `broodCount`):
   new map fauna on the nest tile that enter the field or the fauna queue; after the battle the
-  nest's fauna above its capacity burrow back.
+  nest's fauna above its capacity burrow back. A battle against a fauna army away from its nest
+  is a swarm battle (`BattleState.swarm`): it broods on the swarm's own tile at its home nest's
+  level, from a pool of its starting unit count; afterwards surviving brood rejoins the army up
+  to 6, the rest returns to the nest within its capacity or burrows away.
+- Side abilities (`BATTLE_ABILITIES` in `sim/data/battlefield.ts`, named by
+  `PATCH_RULES.upgrade[id].ability`, given by the upgrade's trait to its owner): used with
+  `battleOrders { ..., abilities: [{ ability, source: traitId, target? }] }`, validated by
+  `battleAbilitiesError`, acting at tick 0 on the units then in their cells, then on cooldown
+  (`BattleState.cooldowns`). Defense turret: suppressing fire (area, enemies −25 aim this round
+  and −1 AP next round); perimeter wall: seal gates (gates impassable this round); crop drones:
+  spotting (+15 aim at enemies in the area this round); auto haulers: supply drop (+1 AP next
+  round to own units in the area). Fusion cell and holo training have no battle role. The
+  player's auto AI uses ready abilities (`aiAbilities`).
 - `endTurn` order: battles auto-play their remaining rounds (AI, battle id order) → production
   per network → fauna packs act → turrets fire → nests age → nests spawn → reinforcements join
   battle queues, battles get their rounds back → player units refresh → `turn++`.

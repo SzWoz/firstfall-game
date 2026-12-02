@@ -595,10 +595,68 @@ battle view draws them with simple primitives.
   a turret-covered patch are tinted orange; turret shots draw tracers from the patch center.
 - Tests: `battle/structures.test.ts`.
 
-**Left:** side abilities (suppressing fire, seal gates) and their cooldowns; battle roles of
-boost upgrades (crop drones spotting, auto haulers supply drop); the swarm brood (spawn at the
-fauna edge with a budget, overflow back into the swarm's army); a turret model on the field and
-turret shots that can miss.
+**Left:** see "As built (slice 3, rest)" below.
+
+### As built (slice 3, rest)
+
+Side abilities, the battle roles of boost upgrades and the swarm brood are done
+(`SIM_VERSION` 14).
+
+- **Traits** (`BattleTrait`, `addDistrict` in `battle/field.ts`): every district upgrade with a
+  battle role adds one trait to its patch, owned by the player: `turret-<mapCell>-<slot>`
+  (`attack`), `wall-<mapCell>-<slot>` (the ring's `gates`, open cells only) and
+  `support-<mapCell>-<slot>` for boost upgrades. `PATCH_RULES.upgrade[id].ability` names the
+  side ability the trait gives; `BATTLE_ABILITIES` (`data/battlefield.ts`) holds each
+  ability's cooldown, target kind, radius, range, sight rule and effect numbers.
+- **Abilities** (all act at tick 0 of the round they are ordered for, on the units standing in
+  their cells then; the effect follows the unit, not the cell):
+
+  | Upgrade                    | Ability                           | Target                                                                                                               | Effect                                                                                         | Cooldown |
+  | -------------------------- | --------------------------------- | -------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- | -------- |
+  | defense turret             | suppressing fire                  | area r 1, within 9 of the patch center and in its line of sight (the district's own walls and buildings don't block) | enemies: −25 aim this round (a suppressed melee strike rolls, 75%), −1 AP next round           | 2        |
+  | perimeter wall             | seal gates                        | the wall's gates                                                                                                     | gate cells stop every mover for the round (like a structure; a unit standing in one may leave) | 3        |
+  | crop drones                | spotting                          | area r 2, within 12, no sight needed                                                                                 | this side's shots at enemies there +15 aim this round                                          | 2        |
+  | auto haulers               | supply drop                       | area r 1, within 12                                                                                                  | own units there +1 AP next round                                                               | 3        |
+  | fusion cell, holo training | none (no battle role, props only) |                                                                                                                      |                                                                                                |          |
+
+  "Next round" AP changes are applied at the AP refill at the end of the round (`ap` stays plain
+  battle state); cooldowns are `BattleState.cooldowns` (trait id → first round it is ready).
+  Aim changes are clamped like any hit chance; spotting never lowers a melee strike below 100.
+
+- **Orders:** `battleOrders { battleId, orders, abilities? }` with `AbilityUse { ability, source,
+target? }` (`AbilityUseSchema`, Exact check). `battleAbilitiesError` validates (own trait
+  giving that ability, once each, ready, target in reach); read-only helpers for the view:
+  `battleAbilities`, `battleTrait`, `abilityReadyIn`, `abilityReach`, `abilityCells`,
+  `abilityTargetError`, `cellsInRadius`. The resolver takes both sides' uses
+  (`resolveRound(battle, playerOrders, aiOrders, abilities)`) and emits `ability { owner,
+ability, source, target?, cells, units }` events.
+- **AI** (`aiAbilities`): the player's auto AI uses every ready ability: area abilities on the
+  reachable cell covering the most visible enemy units (supply drop: own units), seal gates
+  while a visible enemy unit is within 3 cells of a gate. The fauna has no traits, so no
+  abilities.
+- **Swarm brood** (`brood` / `swarmRejoin` in `battle/engage.ts`): a battle against a fauna army
+  on a tile without a nest stores `BattleState.swarm { at, nest?, pool, spawned }`: the
+  swarm's map tile (the attackers' tile when the fauna attacks, the defended tile when it
+  defends), its home nest (`homeNest` of its lowest-id unit) and a pool of its starting unit
+  count. It broods like a nest, at the home nest's current level (level 1 when it has none
+  left), capped by the pool. Brood units are map units on the swarm's tile, so they burrow in
+  at the free cell nearest that patch's center (not at the literal field edge). After the
+  battle, surviving brood units join the army on the swarm's tile while it has fewer than 6
+  (highest tier, then most hp, then id first; none if the tile was lost); the overflow moves to
+  the home nest while the nest's fauna stay within its capacity (and the nest tile within 6),
+  the rest is removed. During the battle the swarm's tile may hold more than 6 fauna.
+- **View:** ability buttons in the battle panel (cooldown shown as "ready in n"); an area
+  ability first waits for a target click (its reach is tinted orange); planned and played
+  abilities show as colored cell marks (suppression red, spotting green, supply yellow), sealed
+  gates as cyan shield cylinders. A hovering turret model over the turret's patch center fires
+  orange tracers; brood and reinforcements rise out of the ground as they enter. The battle
+  marker on the globe got a larger invisible hit target (clicks through its ring used to select
+  the army underneath).
+- Tests: `battle/abilities.test.ts`, swarm tests in `battle/structures.test.ts`.
+
+**Left:** turret shots that can miss; ability hit-chance previews in the planning view (the
+shown hit chance ignores planned spotting); fog of war (spotting only gives aim for now);
+a brood entry at the true field edge.
 
 ## Open questions
 
