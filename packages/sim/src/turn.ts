@@ -3,18 +3,23 @@ import { cloneState, pushLog } from './draft';
 import { ageNests, runFaunaTurn, spawnFauna } from './fauna';
 import { runProduction } from './economy';
 import { runTurrets } from './combat';
+import { autoPlayBattles, joinReinforcements, resetBattleRounds } from './battle/engage';
 import type { GameState } from './types';
 
 /**
  * Pure end-of-turn transition:
- * 1. production per logistic network (economy.ts): output, processing, unit upkeep
- * 2. fauna packs act (move/attack/raid), then district turrets fire
- * 3. nests age (level up), then spawn fauna up to their capacity (respawn timers)
- * 4. player units refresh movement and attacks
- * 5. turn counter advances
+ * 1. battles auto-play the rounds they have left this turn (AI on both sides, battle id order)
+ * 2. production per logistic network (economy.ts): output, processing, unit upkeep
+ * 3. fauna packs act (move, open battles against armies, raid cities), then turrets fire
+ * 4. nests age (level up), then spawn fauna up to their capacity (respawn timers)
+ * 5. reinforcements: armies on a battle's hexes join its queues; battles get their rounds back
+ * 6. player units refresh movement and attacks
+ * 7. turn counter advances
  */
 export function endTurn(state: GameState): GameState {
   const draft = cloneState(state);
+
+  autoPlayBattles(draft);
 
   for (const { network, turn } of runProduction(draft)) {
     if (turn.shortfall.food > 0) {
@@ -27,6 +32,8 @@ export function endTurn(state: GameState): GameState {
   runTurrets(draft);
   ageNests(draft);
   spawnFauna(draft);
+  joinReinforcements(draft);
+  resetBattleRounds(draft);
 
   for (const u of Object.values(draft.units)) {
     if (u.owner !== 'player') continue;

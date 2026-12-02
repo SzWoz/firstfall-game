@@ -17,6 +17,23 @@ describe('protocol', () => {
       { type: 'trainUnit', cityId: city.id, unit: 'marine' },
       { type: 'moveUnits', unitIds: ['unit-1'], to: at },
       { type: 'attack', unitIds: ['unit-1'], target: at },
+      {
+        type: 'battleOrders',
+        battleId: 'battle-1',
+        orders: [
+          {
+            unitId: 'unit-1',
+            stance: 'overwatch',
+            steps: [
+              { kind: 'move', path: [10, 11] },
+              { kind: 'shoot', target: 'unit-2' },
+            ],
+          },
+          { unitId: 'unit-2', stance: 'hold', steps: [{ kind: 'melee', target: 'nest-4' }] },
+        ],
+      },
+      { type: 'battleAutoResolve', battleId: 'battle-1' },
+      { type: 'battleRetreat', battleId: 'battle-1' },
       { type: 'endTurn' },
     ];
     for (const a of actions) {
@@ -36,6 +53,25 @@ describe('protocol', () => {
       { type: 'moveUnits', unitIds: ['u'], to: { q: 0, r: 0 } },
       { type: 'trainUnit', cityId: 'c', unit: 'dragon' },
       { type: 'attack', unitIds: [''], target: 0 },
+      {
+        type: 'battleOrders',
+        battleId: 'b',
+        orders: [{ unitId: 'u', stance: 'charge', steps: [] }],
+      },
+      {
+        type: 'battleOrders',
+        battleId: 'b',
+        orders: [{ unitId: 'u', stance: 'hold', steps: [{ kind: 'move', path: [] }] }],
+      },
+      {
+        type: 'battleOrders',
+        battleId: 'b',
+        orders: [
+          { unitId: 'u', stance: 'hold', steps: [] },
+          { unitId: 'u', stance: 'hold', steps: [] },
+        ],
+      },
+      { type: 'battleAutoResolve' },
     ];
     for (const b of bad) expect(GameActionSchema.safeParse(b).success).toBe(false);
   });

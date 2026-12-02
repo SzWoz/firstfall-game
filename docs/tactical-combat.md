@@ -28,7 +28,7 @@ its army (`unitsAt`), so there is no `Army` record and no save migration. Comman
 `moveUnits { unitIds, to }` (a subset splits, moving onto a friendly army merges) and
 `attack { unitIds, target }`. The planned `Army` state, `splitArmy` / `mergeArmy` and the
 migration below are not needed. Nest levels, capacity and the respawn timer are in
-`sim/data/fauna.ts` (`NEST_LEVELS`). The battle brood fields of `NEST_LEVELS` come with slice 1.
+`sim/data/fauna.ts` (`NEST_LEVELS`). The battle brood fields of `NEST_LEVELS` come with slice 3.
 
 - State: `Army { id, owner, planetId, pos, unitIds }` in `GameState.armies`; a `Unit` gets
   `armyId` instead of its own `pos`. Plain data (rule 2). This changes the state shape, so it
@@ -399,6 +399,126 @@ timeline, RNG and ending are generic; movement, sight and cover live in the fiel
    - injuries instead of plain hp carry-over (to decide);
    - first air strike.
 5. **Space battles** on the shared engine.
+
+### As built (slice 1)
+
+Slice 1 is done: `packages/sim/src/battle/` plus `sim/data/battlefield.ts`, map integration,
+commands and protocol schemas, tests in `sim/src/battle/*.test.ts`. `SIM_VERSION` is 12. No
+web UI yet; the battle view (slice 2) uses the API below.
+
+**Modules**
+
+- `battle/hexgrid.ts`: flat axial hex grid, integer only: `Axial`, `HEX_DIRS` (ring order),
+  `hexDistance`, `hexNeighbors`, `hexRotate`, `hexesInRange`, `hexLine` (cube line with a fixed
+  integer nudge).
+- `battle/field.ts`: `generateBattleField(state, planetId, at, seed)` and the field geometry:
+  `cellIdOf` / `axialOf`, `fieldCell`, `fieldNeighbors`, `fieldDistance`, `isOpenCell`,
+  `enterCost`, `hasLineOfSight`, `coverAgainst`, `patchCells`, `patchOfMapCell`.
+- `data/battlefield.ts`: `OBSTACLES` (tree, boulder, rock, crystal, vent, mound: cover 1 or 2,
+  sight `clear` / `thick` / `block`; all impassable), `PATCH_RULES` (`terrain`, `river`,
+  `feature`; each rule scatters obstacle clusters, `slow` and `high` cells; water patches are
+  `blocked`), `PATCH_CLEAR_RADIUS`.
+- `battle/query.ts` (read-only, for the view): `battleUnit`, `targetOf`, `enemyTargets`,
+  `occupiedCells`, `searchField` / `fieldPath`, `battlePath(battle, unitId, to)`,
+  `battleReachable(battle, unitId, ap?)` (cell → AP cost), `moveApCost`, `stepApCost`,
+  `hitChanceFrom(field, type, from, to, mode)`, `battleHitChance(battle, shooterId, targetId,
+mode)`, `expectedDamage`, `sightFrom`, `battleVisibleCells(battle, owner)`,
+  `battleOrdersError(battle, owner, orders)`, `BATTLE_STANCES`, `MAX_ORDER_STEPS` (6),
+  `MAX_PATH_CELLS` (32).
+- `battle/resolve.ts`: `resolveRound(battle, playerOrders, aiOrders) => { battle, events }`
+  (pure), `moveRate`, `freeCellsInPatch`, `enterReinforcements`, `battleOutcome`, the
+  `BattleEvent` type.
+- `battle/ai.ts`: `aiOrders(battle, owner)`.
+- `battle/engage.ts` (map side): `battlesOf`, `getBattle`, `battleOfUnit`, `isEngaged`,
+  `isQueued`, `isTileInBattle`, `openBattle`, `refreshBattle`, `joinReinforcements`,
+  `playRound(draft, battleId, orders | 'auto')`, `retreatFromBattle`, `autoPlayBattles`,
+  `resetBattleRounds`.
+
+**State** (`types.ts`, all plain JSON): `GameState.battles?: BattleState[]` (in id order; the key
+is removed when the last battle ends, so no save version bump). `BattleState { id, planetId, at,
+attacker, defender, round, roundsThisTurn, rngState, field, units, structures, queues, result? }`.
+`BattleField { patchRadius, span, offset, cells, patches }`: `cells` is a dense axial box, cell id
+= `(r + offset) * span + (q + offset)`, `null` outside the field; `patches[0]` is the defended
+tile, `patches[i + 1]` its map neighbor i (ring order), each a hex of radius
+`BALANCE.battlePatchRadius` (4, 61 cells) centered `hexRotate({ q: 5, r: 4 }, i)` from the
+middle. `BattleCell { q, r, patch, terrain, obstacle?, blocked?, slow?, high?, river? }`.
+`BattleUnit { id (= map unit id), owner, type, cell, hp, ap, stance }`. `BattleStructure { id,
+kind: 'nest', owner, cell, hp, defense }` (id `nest-<mapCell>`). `queues: Record<Owner,
+ReinforcementEntry[]>` with `{ unitId, type, hp, patch }`. `BattleResult { winner, reason:
+'annihilation' | 'retreat' | 'timeout' }`. Sides are owners (`'player' | 'fauna'`).
+
+**Orders** (`UnitOrder`, validated by `battleOrdersError` and `UnitOrderSchema`):
+`{ unitId, stance: 'overwatch' | 'hold' | 'advance' | 'retreat', steps: BattleStep[] }`, steps in
+order: `{ kind: 'move', path: BattleCellId[] }` (adjacent open cells, starting next to where the
+unit is at that point), `{ kind: 'shoot', target }` (ranged units), `{ kind: 'melee', target }`
+(melee units); `target` is a unit id or structure id. A move costs `ceil(points / speed)` AP
+(slow cells 2 points), a shot or strike 1 AP; the total must fit the unit's AP. Units without
+orders keep their stance and have no steps.
+
+**Events** (`BattleEvent`, every one has `tick`, 0..`battleRoundTicks`): `move { unitId, from,
+to }`, `stop { unitId, at }`, `aim { unitId, target, mode }` (a shot or strike starts; reactions
+land in the same tick), `cancel { unitId, target }` (target gone, AP refunded), `hit { unitId,
+target, damage, chance, mode }`, `miss { unitId, target, chance, mode }`, `death { id, by }` (unit
+or structure), `enter { unitId, owner, cell }` (reinforcement, at the end of a round),
+`end { result }`. `mode` is `aimed`, `overwatch`, `advance` or `melee`. The client gets the
+timeline by running `resolveRound` on the state before the round with the same orders, or by
+calling `playRound` on a clone.
+
+**Commands**: `attack { unitIds, target }` now opens a battle; `battleOrders { battleId, orders }`
+(the fauna's orders come from `aiOrders`, the round is resolved in the same action; rejected
+after `battleRoundsPerTurn` rounds this turn), `battleAutoResolve { battleId }` (rest of this
+turn's rounds, AI for both sides), `battleRetreat { battleId }`. Schemas: `BattleStepSchema`,
+`UnitOrderSchema` and the three actions in `GameActionSchema` (Exact check passes).
+
+**Numbers** (`BALANCE`): `battleRoundTicks` 50, `battleAp` 2, `battleRoundsPerTurn` 3,
+`battleMaxUnits` 12, `battleMaxRounds` 12, `battlePatchRadius` 4, half / full cover 20 / 40,
+`battleRangePenalty` 5 per cell beyond half range, `battleHighGround` +15, overwatch / advance
+penalties 15 / 25, hit chance clamped 5..95, `battleWaitTicks` 3. `UnitDef.tactical`: marine
+ap 2, speed 4, range 7, aim 70, aimTicks 8, initiative 5, sight 8; crawler ap 2, speed 6, range 1
+(melee), aimTicks 4, initiative 7, sight 7.
+
+**Simplifications and deviations**
+
+- Battle units' hp are written to the map after **every round**, and units killed in a round are
+  removed from the map at once (not only when the battle ends), so the map, upkeep and the HUD
+  always agree with the battle. A nest destroyed mid-battle becomes plains at once.
+- Reinforcements: every non-engaged army of a side standing on one of the battle's 7 map hexes
+  (the defended tile included) joins that side's queue at the start of each map turn (end of
+  `endTurn`), not only armies "next to both the attacker and the defended tile". Queued units
+  enter whenever their side has fewer than 12 on the field: right after joining, and at the end
+  of every round (so at the cap, one enters per death). They enter at the free cell nearest their
+  patch's center, not at the patch edge. A queued unit that moves off the 7 hexes, dies or gets
+  engaged elsewhere leaves the queue (`refreshBattle`, before every round).
+- A tile already fought over (or holding engaged units) can't be attacked again; armies join as
+  reinforcements instead. Fauna packs skip prey on such tiles and don't strike from them.
+- Turrets don't fire on the map at fauna engaged in a battle (they have no battle role yet).
+  Nests keep spawning on the map during a battle; the spawned units join as reinforcements.
+- No fauna brood, no districts, buildings, upgrades, traits or side abilities on the field yet
+  (slice 3). `PATCH_RULES` has rows only for terrain, river and feature.
+- Line of sight ignores obstacles right next to the shooter or the target (leaning out of
+  cover; adjacent cover counts as cover instead). Cover is the best obstacle next to the target
+  that is closer to the shooter than the target. No flanking bonus beyond losing cover. No fog
+  of war in the resolver: shots need range and line of sight only; `battleVisibleCells` is for
+  the view and the AI.
+- Cell conflicts are resolved against the occupancy at the start of the tick: a mover waits for
+  an occupied cell (giving up after `battleWaitTicks`), two movers into one free cell go by
+  initiative then id, a swap stops both. The loser stops but keeps its later steps.
+- Overwatch reacts only while the unit has no steps left and AP to spend (one reaction per AP),
+  firing at once with the overwatch penalty. `advance` fires one snap shot per round while
+  moving, only with AP not needed by its remaining steps. `retreat` reacts to the first hit
+  (1 AP, best cover against the shooter within one AP of movement). Leaving the field by the
+  deployment edge is not implemented; retreat is the `battleRetreat` command only.
+- Crawler AI charges the nearest visible enemy unit (or, seeing none, any enemy), each to a
+  different free cell next to it; no flanking logic. Player auto AI compares two shots from its
+  cell with one shot from a cell within 1 AP plus a cover bonus (`COVER_WEIGHT`), else advances
+  1 AP towards the nearest enemy on overwatch.
+- Both sides wiped out at once: the defender wins. After `battleMaxRounds` rounds the defender
+  wins (`timeout`).
+- PvE only: sides are owners, and `battleRetreat` always retreats the player's side.
+
+**Left for later slices:** the battle view (2); districts, walls, turret traits, abilities and the
+nest brood with `NEST_LEVELS` battle fields (3); leaving by the deployment edge, fog of war in
+the resolver, flanking bonus (4).
 
 ## Open questions
 

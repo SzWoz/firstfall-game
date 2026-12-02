@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { DISTRICTS } from './data/districts';
 import { UNITS } from './data/units';
+import { endTurn } from './turn';
 import { applyCommand } from './commands';
 import type { CellId } from './grid';
 import type { DistrictId, GameState } from './types';
@@ -170,18 +171,22 @@ describe('applyCommand', () => {
   });
 
   describe('attack', () => {
-    it('damages an adjacent enemy and spends the action', () => {
+    it('opens a battle against an adjacent enemy and spends the action', () => {
       const s = makeTestState();
       const u = addUnit(s, 'marine', cityPos(s));
       const c = addUnit(s, 'crawler', neighbors(s, u.pos)[0] as CellId, { hp: 100 });
       const r = applyCommand(s, { type: 'attack', unitIds: [u.id], target: c.pos });
       expect(r.ok).toBe(true);
-      expect(r.state.units[c.id]?.hp).toBeLessThan(100);
+      expect(r.state.battles).toHaveLength(1);
       expect(r.state.units[u.id]?.hasAttacked).toBe(true);
       expect(r.state.units[u.id]?.movesLeft).toBe(0);
       expect(applyCommand(r.state, { type: 'attack', unitIds: [u.id], target: c.pos }).ok).toBe(
         false,
       );
+      // Fighting the battle out damages the enemy.
+      const id = r.state.battles?.[0]?.id as string;
+      const fought = applyCommand(r.state, { type: 'battleAutoResolve', battleId: id }).state;
+      expect(fought.units[c.id]?.hp ?? 0).toBeLessThan(100);
     });
 
     it('rejects non-adjacent and empty targets', () => {
@@ -200,16 +205,14 @@ describe('applyCommand', () => {
 
     it('destroying a nest sets the milestone', () => {
       let s = makeTestState();
-      const u = addUnit(s, 'marine', cityPos(s));
-      const n = neighbors(s, u.pos)[0] as CellId;
+      const n = line(s, cityPos(s), 6)[6] as CellId;
+      const from = neighbors(s, n)[0] as CellId;
+      const u = addUnit(s, 'marine', from, { hp: 100 });
       setTerrain(s, n, 'alienNest');
-      for (let i = 0; i < 20 && tileAt(s, n).nest; i++) {
-        const r = applyCommand(s, { type: 'attack', unitIds: [u.id], target: n });
-        expect(r.ok).toBe(true);
-        s = r.state;
-        const unit = s.units[u.id];
-        if (unit) unit.hasAttacked = false;
-      }
+      const r = applyCommand(s, { type: 'attack', unitIds: [u.id], target: n });
+      expect(r.ok).toBe(true);
+      s = r.state;
+      for (let i = 0; i < 20 && tileAt(s, n).nest; i++) s = endTurn(s);
       expect(tileAt(s, n).nest).toBeUndefined();
       expect(tileAt(s, n).terrain).toBe('plains');
       expect(s.milestones.firstNestDestroyed).toBe(true);

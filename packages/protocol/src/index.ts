@@ -8,7 +8,9 @@ import { BUILDING_IDS } from '@firstfall/sim/data/buildings';
 import { DISTRICT_IDS } from '@firstfall/sim/data/districts';
 import { UPGRADE_IDS } from '@firstfall/sim/data/upgrades';
 import { UNITS } from '@firstfall/sim/data/units';
+import { BATTLE_STANCES, MAX_ORDER_STEPS, MAX_PATH_CELLS } from '@firstfall/sim/battle/query';
 import type {
+  BattleStep,
   BuildingId,
   DistrictId,
   GameState,
@@ -29,6 +31,29 @@ const unitIds = z
   .min(1)
   .max(BALANCE.armySize)
   .refine((ids) => new Set(ids).size === ids.length, 'duplicate unit id');
+
+/** A cell of a battlefield (range-checked against the field by the sim). */
+const BattleCellIdSchema = z.number().int().min(0).max(100_000);
+
+export const BattleStepSchema = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('move'),
+    path: z.array(BattleCellIdSchema).min(1).max(MAX_PATH_CELLS),
+  }),
+  z.object({ kind: z.literal('shoot'), target: id }),
+  z.object({ kind: z.literal('melee'), target: id }),
+]);
+
+export const UnitOrderSchema = z.object({
+  unitId: id,
+  stance: z.enum(BATTLE_STANCES),
+  steps: z.array(BattleStepSchema).max(MAX_ORDER_STEPS),
+});
+
+const battleOrders = z
+  .array(UnitOrderSchema)
+  .max(BALANCE.battleMaxUnits)
+  .refine((o) => new Set(o.map((x) => x.unitId)).size === o.length, 'duplicate unit id');
 
 export const GameActionSchema = z.discriminatedUnion('type', [
   z.object({
@@ -55,6 +80,9 @@ export const GameActionSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('trainUnit'), cityId: id, unit: z.enum(UNIT_TYPE_IDS) }),
   z.object({ type: z.literal('moveUnits'), unitIds: unitIds, to: CellIdSchema }),
   z.object({ type: z.literal('attack'), unitIds: unitIds, target: CellIdSchema }),
+  z.object({ type: z.literal('battleOrders'), battleId: id, orders: battleOrders }),
+  z.object({ type: z.literal('battleAutoResolve'), battleId: id }),
+  z.object({ type: z.literal('battleRetreat'), battleId: id }),
   z.object({ type: z.literal('endTurn') }),
 ]);
 
@@ -63,6 +91,8 @@ type Parsed = z.output<typeof GameActionSchema>;
 type Exact<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
 const actionSchemaMatchesSim: Exact<Parsed, GameAction> = true;
 void actionSchemaMatchesSim;
+const stepSchemaMatchesSim: Exact<z.output<typeof BattleStepSchema>, BattleStep> = true;
+void stepSchemaMatchesSim;
 
 export const MAX_ACTIONS_PER_REQUEST = 200;
 

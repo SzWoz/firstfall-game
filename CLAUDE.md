@@ -65,7 +65,8 @@ In dev builds, the web store is exposed as `window.__firstfall` (`getState()`, `
    (`sim/commands.ts`) plus `{ type: 'endTurn' }`. `applyAction(state, action) => { ok, state, error? }`
    never mutates its input. Internally `applyCommand` and `endTurn` clone the state (`cloneState`)
    and mutate only that private draft. Helpers that take a `draft` (in `draft.ts`, `combat.ts`,
-   `fauna.ts`) must only ever receive such a clone.
+   `fauna.ts`, `battle/engage.ts`) must only ever receive such a clone. `resolveRound` clones
+   the battle it gets.
 4. **Determinism.** All randomness goes through `sim/rng.ts` (mulberry32). Its state lives in
    `GameState.rngState`. `Math.random()` and `Date` are banned in `packages/sim` (enforced by
    ESLint). Iterate in a deterministic order (e.g. units sorted by id). A game is fully defined by
@@ -144,11 +145,17 @@ packages/sim/src/
   fauna.ts      fauna AI and nest spawning
   turn.ts       endTurn (+ turn.test.ts)
   draft.ts      cloneState, allocId, pushLog (draft-only helpers)
+  battle/       tactical battles (plan and API: docs/tactical-combat.md, "As built (slice 1)"):
+                hexgrid.ts (flat axial hex grid), field.ts (generateBattleField, LOS, cover),
+                query.ts (read-only: paths, hit chance, visibility, battleOrdersError),
+                resolve.ts (resolveRound + event timeline), ai.ts (aiOrders), engage.ts (map
+                side: openBattle, reinforcements, playRound, autoPlayBattles) (+ *.test.ts)
   testing.ts    hand-built fixtures for tests (makeTestState, addUnit, setTerrain, line, neighbors)
   data/         static, typed definitions: terrain.ts, districts.ts, units.ts, balance.ts,
                 planetgen.ts (all planet generator knobs, incl. the planet sizes and features),
                 features.ts (resource features), resources.ts (resource ids and names), tileStats.ts (stat defs, terrain base stats,
-                STAT_RULES), buildings.ts (buildings that stand in district slots)
+                STAT_RULES), buildings.ts (buildings that stand in district slots),
+                battlefield.ts (OBSTACLES and PATCH_RULES for battlefields)
 
 packages/protocol/src/index.ts   GameActionSchema, CreateGameBodySchema, PostActionsBodySchema,
                                  GameSummary/GameDetail/PostActionsResponse, ApiError codes
@@ -299,15 +306,33 @@ Every error body has the `ApiError` shape `{ error, code, failedAt?, seq? }`.
   `BALANCE.armySize` (6); a tile never holds two owners. `unitsAt` lists them, `unitGroup`
   validates a group, `hasArmyRoom` checks space. `moveUnits { unitIds, to }` moves units of one
   tile together, as far as the slowest; a subset splits the army, a friendly tile merges into it
-  (armies pass through friendly tiles, never hostile ones). `attack { unitIds, target }`: each
-  attacker in id order hits the weakest enemy on the target tile (lowest hp, then id), or the nest
-  when none is left. Fauna on one tile act as a pack (fauna.ts).
+  (armies pass through friendly tiles, never hostile ones). `attack { unitIds, target }` opens a
+  battle (below) against the adjacent tile. Fauna on one tile act as a pack (fauna.ts).
 - Units: both water types and nests are impassable. Moving costs the terrain's `moveCost`. A
-  newly trained unit can act from the next turn. An attack targets an adjacent enemy or nest and
-  ends the unit's movement.
-- Damage = `round(atk² / (atk + def) * damageScale) + rand(-1..1)`, minimum 1. Defense includes the
-  defender's terrain bonus. A defender that survives counterattacks. Nests don't counterattack;
-  destroying one sets `milestones.firstNestDestroyed`.
+  newly trained unit can act from the next turn.
+- Battles (`sim/battle/`, docs/tactical-combat.md): `attack` opens a battle between the group and
+  everything hostile on the target tile (the whole army, a nest as a structure with the nest's
+  hp); a fauna pack attacking an army in `endTurn` opens one too (city raids stay instant). It is
+  stored in `GameState.battles` with its own RNG (seeded from the game RNG) and its own field:
+  the 7 map hexes become 7 hex patches of radius 4 on a flat axial grid, built from tile data by
+  `PATCH_RULES` (`sim/data/battlefield.ts`: obstacles with cover / sight, slow and high cells).
+  Units on the field are engaged: they can't move or attack on the map; a tile in a battle can't
+  be attacked again. Rounds are WEGO: both sides' `UnitOrder`s (stance + move / shoot / melee
+  steps paid with AP, `UnitDef.tactical`) run together over `battleRoundTicks` ticks in
+  `resolveRound`, which also returns an event timeline (never stored). Hit chance = aim − cover
+  − range penalty + high ground (− overwatch / advance penalty), clamped 5..95, one battle-RNG
+  roll; damage is `rollDamage` against the plain unit defense; melee always hits. Commands:
+  `battleOrders` (one round, fauna orders from `aiOrders`), `battleAutoResolve` (this turn's
+  remaining rounds, AI on both sides), `battleRetreat`. A battle gets `battleRoundsPerTurn` (3)
+  rounds per map turn. Each turn, armies on a battle's 7 hexes join its reinforcement queue and
+  enter while their side has fewer than `battleMaxUnits` (12) on the field. After every round hp
+  go back to the map units, the dead are removed for good, the nest's hp is written back (a
+  destroyed nest becomes plains and sets `milestones.firstNestDestroyed`). A battle ends when a
+  side has no units, structures or queue left, on retreat, or after `battleMaxRounds` (the
+  defender wins).
+- Damage (`combat.ts`) = `round(atk² / (atk + def) * damageScale) + rand(-1..1)`, minimum 1. On
+  the map (turrets) defense includes the tile bonus (`tileDefenseBonus`); battles use cover
+  instead.
 - Nests (`sim/data/fauna.ts`, `NEST_LEVELS`): a nest has a level 1–3 (`NestState.level`, rolled
   at generation with `PLANETGEN.nestLevelWeights`, the nest nearest the start is level 1) that
   grows every `BALANCE.nestLevelUpTurns` turns (`ageNests`; damage doesn't reset it). Its level
@@ -315,10 +340,12 @@ Every error body has the `ApiError` shape `{ error, code, failedAt?, seq? }`.
   `respawnTurns`. Below capacity its timer (`respawnIn`) counts down and spawns one unit, joining
   a pack of the same nest next to it when there is room; a full nest's timer stands still.
 - Fauna: each nest spawns Crawlers as above.
-  A Crawler hunts player units within `sight`, otherwise raids a city within sight (steals
-  resources), otherwise wanders, leashed to its nest.
-- `endTurn` order: production per network → fauna packs act → turrets fire → nests age → nests
-  spawn → player units refresh → `turn++`.
+  A pack hunts player armies within `sight` (opening a battle), otherwise raids a city within
+  sight (steals resources), otherwise wanders, leashed to its nest. Engaged fauna don't act on
+  the map and turrets don't fire at them.
+- `endTurn` order: battles auto-play their remaining rounds (AI, battle id order) → production
+  per network → fauna packs act → turrets fire → nests age → nests spawn → reinforcements join
+  battle queues, battles get their rounds back → player units refresh → `turn++`.
   The year is shown as `FF+<turn>`.
 
 ## How to add a new district type
@@ -417,6 +444,18 @@ palette)`) and
   in `statYield`.
 - All of these change income or maps: add tests and bump `SIM_VERSION`.
 
+## How to add a battle terrain rule
+
+- What a terrain, river or feature puts on its battlefield patch is a row in `PATCH_RULES`
+  (`sim/data/battlefield.ts`): obstacle clusters, `slow` and `high` cells, or `blocked`. A new
+  obstacle kind gets an id in `BattleObstacleId` (types.ts) and an `ObstacleDef` in `OBSTACLES`
+  (cover 1/2, sight clear/thick/block). A new `TerrainId` or `FeatureId` won't compile until it
+  has a row.
+- Districts, buildings and upgrades get their own `PATCH_RULES` tables in slice 3: keep battle
+  bonuses as data there, never as special cases in `battle/resolve.ts`.
+- New tactical stats for a unit type go in its `UnitDef.tactical` block.
+- It changes battles: add tests (`battle/*.test.ts`) and bump `SIM_VERSION`.
+
 ## How to add a new building
 
 1. Add its id to `BuildingId` in `packages/sim/src/types.ts`.
@@ -443,7 +482,7 @@ palette)`) and
 
 1. Add its id to `UnitTypeId` in `packages/sim/src/types.ts`.
 2. Add a `UnitDef` to `UNITS` in `packages/sim/src/data/units.ts` (owner, stats, moves, cost,
-   upkeep, sight). The protocol schema reads unit ids from `UNITS`.
+   upkeep, sight, and its battle stats in `tactical`). The protocol schema reads unit ids from `UNITS`.
 3. Player units: list the id in some district's `enablesUnits`. `trainUnit` and the UI pick that up.
    Make the Train button generic if more than one trainable unit exists (it is hard-wired to Marine
    right now).

@@ -81,7 +81,7 @@ describe('armies', () => {
     expect(applyCommand(s, { type: 'moveUnits', unitIds: [unit.id], to: fauna }).ok).toBe(false);
   });
 
-  it('a group attack hits the weakest enemy first and spends every attacker', () => {
+  it('a group attack opens a battle against the whole army and spends every attacker', () => {
     const s = makeTestState();
     const from = line(s, cityPos(s), 3)[3] as CellId;
     const target = line(s, from, 1, 1)[1] as CellId;
@@ -90,8 +90,8 @@ describe('armies', () => {
     addUnit(s, 'crawler', target, { id: 'c-2', hp: 1 });
     const r = applyCommand(s, { type: 'attack', unitIds: ids(group), target });
     expect(r.ok).toBe(true);
-    expect(r.state.units['c-2']).toBeUndefined();
-    expect((r.state.units['c-1'] as Unit).hp).toBeLessThan(50);
+    const battle = r.state.battles?.[0];
+    expect(battle?.units.map((u) => u.id).sort()).toEqual(['c-1', 'c-2', ...ids(group)].sort());
     for (const u of group) {
       expect(r.state.units[u.id]?.hasAttacked).toBe(true);
       expect(r.state.units[u.id]?.movesLeft).toBe(0);

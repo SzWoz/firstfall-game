@@ -4,7 +4,7 @@ import { MAX_NEST_LEVEL, nestLevelDef } from './data/fauna';
 import { RESOURCE_IDS } from './data/resources';
 import { TERRAIN } from './data/terrain';
 import { UNITS } from './data/units';
-import { resolveUnitAttack } from './combat';
+import { isEngaged, isTileInBattle, openBattle } from './battle/engage';
 import { allocId, pushLog } from './draft';
 import { cellDistance, type CellId } from './grid';
 import { occupiedTiles, reconstructPath, searchPaths } from './movement';
@@ -39,6 +39,7 @@ function pickTarget(draft: GameState, map: PlanetMap, pack: Pack): Target | unde
   const dist = (a: CellId, b: CellId) => cellDistance(grid, a, b);
   const prey = Object.values(draft.units)
     .filter((u) => u.owner === 'player' && u.planetId === planetId)
+    .filter((u) => !isTileInBattle(draft, planetId, u.pos))
     .map((u) => ({ u, d: dist(u.pos, at) }))
     .filter((x) => x.d <= sight)
     .sort((a, b) => a.d - b.d || byUnitId(a.u, b.u));
@@ -95,18 +96,17 @@ function wander(draft: GameState, map: PlanetMap, pack: Pack): void {
   movePack(pack, to, tile ? (TERRAIN[tile.terrain].moveCost ?? 0) : 0);
 }
 
-/** Every unit of the pack hits the weakest player unit on the target tile; a city is raided once. */
+/**
+ * The pack opens a battle against the player army on the target tile (it is fought from the
+ * next map turn on); a city is raided at once.
+ */
 function strike(draft: GameState, pack: Pack, target: Target): void {
   for (const u of pack) u.hasAttacked = true;
   const planetId = lead(pack).planetId;
   if (target.kind === 'army') {
-    for (const unit of pack) {
-      if (!draft.units[unit.id]) continue; // killed by a counterattack
-      const prey = unitsAt(draft, planetId, target.pos)
-        .filter((u) => u.owner === 'player')
-        .sort((a, b) => a.hp - b.hp || byUnitId(a, b))[0];
-      if (prey) resolveUnitAttack(draft, unit.id, prey.id);
-    }
+    if (isTileInBattle(draft, planetId, target.pos)) return;
+    if (isTileInBattle(draft, planetId, lead(pack).pos)) return;
+    openBattle(draft, planetId, target.pos, pack);
     return;
   }
   // A raid hits only the raided city's own warehouse, not the rest of its network.
@@ -137,7 +137,10 @@ function actPack(draft: GameState, pack: Pack): void {
   if (adjacent()) strike(draft, pack, target);
 }
 
-/** Every fauna pack (the fauna on one tile) acts once, in order of its lowest unit id. */
+/**
+ * Every fauna pack (the fauna on one tile, minus units engaged in a battle) acts once, in order
+ * of its lowest unit id.
+ */
 export function runFaunaTurn(draft: GameState): void {
   const packs = new Map<string, string[]>();
   for (const u of Object.values(draft.units).sort(byUnitId)) {
@@ -148,8 +151,10 @@ export function runFaunaTurn(draft: GameState): void {
     else packs.set(key, [u.id]);
   }
   for (const ids of packs.values()) {
-    // Units may have died to a counterattack earlier this turn.
-    const pack = ids.map((id) => draft.units[id]).filter((u): u is Unit => Boolean(u));
+    // Engaged units fight in their battle instead.
+    const pack = ids
+      .map((id) => draft.units[id])
+      .filter((u): u is Unit => Boolean(u) && !isEngaged(draft, (u as Unit).id));
     if (pack.length > 0) actPack(draft, pack);
   }
 }

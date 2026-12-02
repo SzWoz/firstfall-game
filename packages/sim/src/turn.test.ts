@@ -143,12 +143,14 @@ describe('endTurn', () => {
     expect(fauna.length).toBeLessThanOrEqual(def.capacity);
   });
 
-  it('fauna attacks an adjacent marine', () => {
+  it('fauna attacks an adjacent marine: the battle is fought from the next turn', () => {
     const s = makeTestState();
     const m = addUnit(s, 'marine', line(s, cityPos(s), 2, 2)[2] as CellId);
     addUnit(s, 'crawler', line(s, cityPos(s), 3, 2)[3] as CellId, { hp: 100 });
     const next = endTurn(s);
-    expect(next.units[m.id]?.hp ?? 0).toBeLessThan(UNITS.marine.maxHp);
+    expect(next.battles).toHaveLength(1);
+    const after = endTurn(next);
+    expect(after.units[m.id]?.hp ?? 0).toBeLessThan(UNITS.marine.maxHp);
   });
 
   it('fauna moves toward and raids the city when no units are around', () => {
