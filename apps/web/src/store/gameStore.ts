@@ -1,16 +1,25 @@
 import type { GameSummary } from '@firstfall/protocol';
 import { SIM_VERSION, applyAction, replay, type GameAction } from '@firstfall/sim/actions';
+import { battleOfUnit, getBattle } from '@firstfall/sim/battle/engage';
+import { battlePath, battleReachable, tacticalOf, targetOf } from '@firstfall/sim/battle/query';
 import type { Command } from '@firstfall/sim/commands';
 import type { CellId } from '@firstfall/sim/grid';
 import { reachableTiles } from '@firstfall/sim/movement';
 import { createNewGame } from '@firstfall/sim/newGame';
 import { getMap, neighborsOf, unitsAt } from '@firstfall/sim/queries';
-import type { DistrictId, GameState } from '@firstfall/sim/types';
+import type { BattleCellId, BattleStance, DistrictId, GameState } from '@firstfall/sim/types';
 import { create } from 'zustand';
 import { ApiRequestError, api, type SessionUser } from '../api/client';
+import {
+  plannedBattle,
+  previewRounds,
+  roundsLeft,
+  type BattlePlan,
+  type BattlePlayback,
+} from './battle';
 import { loadGame, saveGame } from './persistence';
 
-export type View = 'menu' | 'system' | 'planet';
+export type View = 'menu' | 'system' | 'planet' | 'battle';
 
 /** The district the player has zoomed into to manage its building slots. */
 export type DistrictView = { at: CellId; slot: number | null } | null;
@@ -53,6 +62,10 @@ interface GameStore {
   districtView: DistrictView;
   message: { text: string; kind: 'error' | 'info' } | null;
   syncStatus: SyncStatus;
+  /** The battle shown in the battle view (view 'battle'). Opening or leaving it is free. */
+  battleView: { battleId: string } | null;
+  battlePlan: BattlePlan | null;
+  battlePlayback: BattlePlayback | null;
 
   user: SessionUser | null;
   authStatus: AuthStatus;
@@ -90,6 +103,19 @@ interface GameStore {
   clearSelection: () => void;
   showMessage: (text: string, kind?: 'error' | 'info') => void;
   clearMessage: () => void;
+
+  // battles (view changes and the drafted orders are local; only the three commands are actions)
+  openBattle: (battleId: string) => void;
+  closeBattle: () => void;
+  selectBattleUnit: (unitId: string | null) => void;
+  /** Context click on a battle cell: select an own unit, add a move or an attack step. */
+  clickBattleCell: (cell: BattleCellId) => void;
+  setBattleStance: (unitId: string, stance: BattleStance) => void;
+  clearBattleOrders: (unitId?: string) => void;
+  submitBattleOrders: () => boolean;
+  autoResolveBattle: () => boolean;
+  retreatBattle: () => boolean;
+  replayBattleRound: () => void;
 }
 
 const RETRY_MS = 3000;
@@ -127,6 +153,9 @@ export const useGameStore = create<GameStore>((set, get) => {
       districtView: null,
       message: null,
       syncStatus: session.mode === 'remote' ? 'saved' : 'idle',
+      battleView: null,
+      battlePlan: null,
+      battlePlayback: null,
     });
   };
 
@@ -218,6 +247,9 @@ export const useGameStore = create<GameStore>((set, get) => {
     districtView: null,
     message: null,
     syncStatus: 'idle',
+    battleView: null,
+    battlePlan: null,
+    battlePlayback: null,
     user: null,
     authStatus: 'unknown',
     remoteGames: null,
@@ -386,12 +418,20 @@ export const useGameStore = create<GameStore>((set, get) => {
         selection: null,
         buildMode: null,
         districtView: null,
+        battleView: null,
       });
     },
 
-    openSystem: () => set({ view: 'system', selection: null, buildMode: null, districtView: null }),
+    openSystem: () =>
+      set({
+        view: 'system',
+        selection: null,
+        buildMode: null,
+        districtView: null,
+        battleView: null,
+      }),
     backToMenu: () => {
-      set({ view: 'menu', selection: null, buildMode: null, districtView: null });
+      set({ view: 'menu', selection: null, buildMode: null, districtView: null, battleView: null });
       if (get().authStatus === 'signedIn') void get().refreshGames();
     },
 
@@ -445,7 +485,10 @@ export const useGameStore = create<GameStore>((set, get) => {
           const unitIds = group.map((u) => u.id);
           const hostile = here.some((u) => u.owner !== 'player') || Boolean(map.tiles[at]?.nest);
           if (hostile && neighborsOf(map, lead.pos).includes(at)) {
-            dispatch({ type: 'attack', unitIds, target: at });
+            if (dispatch({ type: 'attack', unitIds, target: at })) {
+              const opened = get().game && battleOfUnit(get().game as GameState, unitIds[0] ?? '');
+              if (opened) get().openBattle(opened.id);
+            }
             return;
           }
           if (!hostile && reachableTiles(game, group).has(at)) {
@@ -477,12 +520,149 @@ export const useGameStore = create<GameStore>((set, get) => {
 
     /** Esc / click on empty space: leave the district view first, then drop the selection. */
     clearSelection: () => {
-      if (get().districtView) set({ districtView: null });
+      const plan = get().battlePlan;
+      if (get().view === 'battle') {
+        if (plan) set({ battlePlan: { ...plan, selected: null } });
+      } else if (get().districtView) set({ districtView: null });
       else set({ selection: null, buildMode: null });
     },
     showMessage: (text, kind = 'error') => set({ message: { text, kind } }),
     clearMessage: () => set({ message: null }),
+
+    openBattle: (battleId) => {
+      const { game, battlePlan, battlePlayback } = get();
+      const battle = game && getBattle(game, battleId);
+      if (!battle) return;
+      set({
+        view: 'battle',
+        battleView: { battleId },
+        activePlanetId: battle.planetId,
+        selection: null,
+        buildMode: null,
+        districtView: null,
+        message: null,
+        // Coming back to the same battle keeps the drafted orders and the last playback.
+        battlePlan:
+          battlePlan?.battleId === battleId ? battlePlan : { battleId, selected: null, orders: {} },
+        battlePlayback: battlePlayback?.battleId === battleId ? battlePlayback : null,
+      });
+    },
+
+    closeBattle: () => set({ view: 'planet', battleView: null }),
+
+    selectBattleUnit: (unitId) => {
+      const plan = get().battlePlan;
+      if (plan) set({ battlePlan: { ...plan, selected: unitId } });
+    },
+
+    clickBattleCell: (cell) => {
+      const { game, battlePlan: plan } = get();
+      const battle = game && plan ? getBattle(game, plan.battleId) : undefined;
+      if (!battle || !plan) return;
+      const occupant = battle.units.find((u) => u.cell === cell);
+      const structure = battle.structures.find((s) => s.cell === cell);
+      const selected = plan.selected ? battle.units.find((u) => u.id === plan.selected) : undefined;
+      if (occupant?.owner === 'player' && occupant.id !== selected?.id) {
+        set({ battlePlan: { ...plan, selected: occupant.id } });
+        return;
+      }
+      if (!selected || selected.owner !== 'player') return;
+      const order = plan.orders[selected.id] ?? {
+        unitId: selected.id,
+        stance: selected.stance,
+        steps: [],
+      };
+      const planned = plannedBattle(battle, order);
+      const apLeft = planned.units.find((u) => u.id === selected.id)?.ap ?? 0;
+      const enemyId = (occupant?.owner === 'fauna' && occupant.id) || structure?.id;
+      const save = (steps: typeof order.steps) =>
+        set({
+          battlePlan: { ...plan, orders: { ...plan.orders, [selected.id]: { ...order, steps } } },
+          message: null,
+        });
+      if (enemyId && targetOf(battle, enemyId)?.owner !== 'player') {
+        if (apLeft < 1) return get().showMessage('No action points left for an attack.');
+        const kind = tacticalOf(selected.type).melee ? 'melee' : 'shoot';
+        save([...order.steps, { kind, target: enemyId }]);
+        return;
+      }
+      if (occupant) return;
+      if (!battleReachable(planned, selected.id, apLeft).has(cell)) {
+        get().showMessage('That cell is out of reach this round.', 'info');
+        return;
+      }
+      const path = battlePath(planned, selected.id, cell);
+      if (path && path.length > 0) save([...order.steps, { kind: 'move', path }]);
+    },
+
+    setBattleStance: (unitId, stance) => {
+      const plan = get().battlePlan;
+      if (!plan) return;
+      const order = plan.orders[unitId] ?? { unitId, stance, steps: [] };
+      set({ battlePlan: { ...plan, orders: { ...plan.orders, [unitId]: { ...order, stance } } } });
+    },
+
+    clearBattleOrders: (unitId) => {
+      const plan = get().battlePlan;
+      if (!plan) return;
+      if (!unitId) return set({ battlePlan: { ...plan, orders: {} } });
+      const orders = { ...plan.orders };
+      delete orders[unitId];
+      set({ battlePlan: { ...plan, orders } });
+    },
+
+    submitBattleOrders: () => {
+      const { game, battlePlan: plan, dispatch } = get();
+      const battle = game && plan ? getBattle(game, plan.battleId) : undefined;
+      if (!game || !plan || !battle) return false;
+      const orders = Object.values(plan.orders).filter((o) =>
+        battle.units.some((u) => u.id === o.unitId),
+      );
+      const rounds = previewRounds(game, battle.id, orders, 1);
+      if (!dispatch({ type: 'battleOrders', battleId: battle.id, orders })) return false;
+      setPlayback(battle.id, rounds);
+      set({ battlePlan: { ...plan, orders: {} } });
+      return true;
+    },
+
+    autoResolveBattle: () => {
+      const { game, battleView, dispatch } = get();
+      const battle = game && battleView ? getBattle(game, battleView.battleId) : undefined;
+      if (!game || !battle) return false;
+      const rounds = previewRounds(game, battle.id, 'auto', roundsLeft(battle));
+      if (!dispatch({ type: 'battleAutoResolve', battleId: battle.id })) return false;
+      setPlayback(battle.id, rounds);
+      const plan = get().battlePlan;
+      if (plan) set({ battlePlan: { ...plan, orders: {} } });
+      return true;
+    },
+
+    retreatBattle: () => {
+      const { battleView, dispatch } = get();
+      if (!battleView) return false;
+      if (!dispatch({ type: 'battleRetreat', battleId: battleView.battleId })) return false;
+      set({ view: 'planet', battleView: null, battlePlan: null, battlePlayback: null });
+      get().showMessage('Your troops retreat from the battle.', 'info');
+      return true;
+    },
+
+    replayBattleRound: () => {
+      const pb = get().battlePlayback;
+      if (pb) set({ battlePlayback: { ...pb, startedAt: performance.now() } });
+    },
   };
+
+  function setPlayback(battleId: string, rounds: BattlePlayback['rounds']) {
+    const last = rounds[rounds.length - 1];
+    set({
+      battlePlayback: {
+        battleId,
+        rounds,
+        startedAt: performance.now(),
+        result: last?.after.result,
+      },
+    });
+  }
 });
 
 // Dev-only handle for debugging in the browser console: window.__firstfall.getState()

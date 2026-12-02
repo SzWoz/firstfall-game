@@ -38,6 +38,9 @@ import { modelWarmupMaterials } from './models/kit';
 import { ShaderWarmup } from './ShaderWarmup';
 import { Structures } from './Structures';
 import { TextSprite } from './TextSprite';
+import { battleLabel } from '../store/battle';
+import { CLICK_DRAG_TOLERANCE } from './input';
+import { isEngaged } from '@firstfall/sim/battle/engage';
 import { UnitMesh } from './UnitMesh';
 
 /** Model materials, warmed up with the planet view's lights. */
@@ -212,6 +215,7 @@ export function PlanetView() {
   const buildMode = useGameStore((s) => s.buildMode);
   const districtView = useGameStore((s) => s.districtView);
   const clickTile = useGameStore((s) => s.clickTile);
+  const openBattle = useGameStore((s) => s.openBattle);
   // Hover lives in HoverRing, so moving the pointer re-renders only that ring.
   const hoverSink = useRef<(cell: CellId | null) => void>(() => {});
   const onCellHover = useCallback((cell: CellId | null) => hoverSink.current(cell), []);
@@ -339,6 +343,41 @@ export function PlanetView() {
         buildTargets={buildTargetSet}
       />
 
+      {(game.battles ?? [])
+        .filter((b) => b.planetId === planetId)
+        .map((b) => {
+          const anchor = cellAnchor(surface, b.at);
+          return (
+            <group
+              key={b.id}
+              position={anchor.position}
+              quaternion={anchor.quaternion}
+              scale={scale}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (e.delta <= CLICK_DRAG_TOLERANCE) openBattle(b.id);
+              }}
+            >
+              <mesh position={[0, 1.5, 0]} rotation={[Math.PI / 2, 0, 0]}>
+                <torusGeometry args={[0.35, 0.07, 8, 24]} />
+                <meshBasicMaterial color="#f87171" toneMapped={false} />
+              </mesh>
+              {[-1, 1].map((sgn) => (
+                <mesh key={sgn} position={[0, 1.5, 0]} rotation={[0, 0, (sgn * Math.PI) / 4]}>
+                  <boxGeometry args={[0.07, 0.7, 0.07]} />
+                  <meshBasicMaterial color="#fde68a" toneMapped={false} />
+                </mesh>
+              ))}
+              <TextSprite
+                text={battleLabel(b)}
+                color="#fecaca"
+                height={0.32}
+                position={[0, 2.05, 0]}
+                bold
+              />
+            </group>
+          );
+        })}
       {unitsOnPlanet(game, planetId).map((u) => {
         // An army stands in a small ring on its tile, one figure per unit.
         const army = unitsAt(game, planetId, u.pos);
@@ -359,6 +398,7 @@ export function PlanetView() {
             offset={[Math.cos(angle) * r, Math.sin(angle) * r]}
             size={n > 1 ? 0.62 : 1}
             selected={selectedIds.has(u.id)}
+            engaged={isEngaged(game, u.id)}
             onClick={() => clickTile(u.pos)}
           />
         );

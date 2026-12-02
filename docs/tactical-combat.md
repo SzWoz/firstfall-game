@@ -520,6 +520,48 @@ ap 2, speed 4, range 7, aim 70, aimTicks 8, initiative 5, sight 8; crawler ap 2,
 nest brood with `NEST_LEVELS` battle fields (3); leaving by the deployment edge, fog of war in
 the resolver, flanking bonus (4).
 
+### As built (slice 2)
+
+The battle view MVP is done, web only (no sim changes, `SIM_VERSION` stays 12).
+
+- **Store** (`store/gameStore.ts`, helpers in `store/battle.ts`): view `'battle'` with
+  `battleView { battleId }`; `openBattle` / `closeBattle` are pure view changes. `battlePlan
+{ battleId, selected, orders }` holds the drafted orders (kept when you leave and come back to
+  the same battle); `clickBattleCell` selects an own unit, adds a move step (path from
+  `battlePath` on `plannedBattle`, the battle with the unit moved to its planned end cell and
+  its AP reduced) or an attack step (`shoot` / `melee` by `tactical.melee`). `setBattleStance`,
+  `clearBattleOrders`, `submitBattleOrders` (`battleOrders`), `autoResolveBattle`
+  (`battleAutoResolve`), `retreatBattle` (`battleRetreat`), `replayBattleRound`.
+- **Playback:** before dispatching, `previewRounds` runs the same steps as `playRound` on a clone
+  (`refreshBattle`, early outcome, `aiOrders` for the fauna, `resolveRound`), one round for
+  orders or all rounds left for auto-resolve, and keeps `{ before, after, events }` per round in
+  `battlePlayback`. Its `after` equals the battle in the new state (checked in the browser). An
+  ended battle is gone from the state, so the view shows the last `after` and the result.
+- **View** (`render/battle/BattleView.tsx`, `layout.ts`): instanced hex prisms (terrain color,
+  water low, high cells raised, rivers blue), obstacles as primitives (cones, dodecahedrons,
+  octahedrons, vents, mounds), units as capsules / cones with hp bars, the nest as a dome.
+  Planning shows reachable cells (blue), attackable enemies (red), ghost paths and attack lines
+  with the hit chance from the planned firing cell. Playback runs at 10 ticks/s: positions are
+  interpolated along `move` events, hits and misses are tracer lines, the dead fade out, entering
+  reinforcements appear at their tick; rounds of an auto-resolve play one after another.
+  Camera: drei `OrbitControls` (drag turns, right drag pans, wheel zooms).
+- **Panel** (`ui/BattlePanel.tsx`): round, rounds left this turn, both sides' field and queue
+  counts (and nest hp), your units with hp, planned AP, stance buttons, steps (with hit chance)
+  and clear; Execute round (disabled with the reason from `battleRoundError` /
+  `battleOrdersError`), Auto-resolve, Clear orders, Replay round, Retreat, Map; "Battle over"
+  with the result once it ends.
+- **Map:** a red ring with crossed bars and a strength label over every battle's defended tile
+  (click opens the battle), a red ring under engaged units, a "Battles" list in the HUD, and the
+  first End turn click lists the battles that will be auto-played ("End turn anyway" confirms).
+  A map attack opens the new battle's view at once.
+
+**Known gaps:** no camera fly-in / cross-fade from the globe, no terrain photo textures or
+district models on the field, no threat ranges or overwatch cones, no damage preview (only hit
+chance), no fog of war display, the end-turn warning doesn't flag losing battles or threatened
+cities, no after-turn battle report, the "nearby armies" panel is missing, and orders drafted
+for a unit are not re-validated when the battle changes under them (a stale plan just shows the
+validation error until cleared).
+
 ## Open questions
 
 - **Rounds per map turn** (start: 3), **round length** (start: 5 s, 50 ticks) and **AP**

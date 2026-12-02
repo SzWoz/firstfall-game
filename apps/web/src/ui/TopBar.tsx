@@ -1,3 +1,5 @@
+import { useState } from 'react';
+import { battleLabel, roundsLeft } from '../store/battle';
 import { useGameStore, type SyncStatus } from '../store/gameStore';
 import { ResourceBar } from './ResourceBar';
 
@@ -21,6 +23,15 @@ export function TopBar() {
   const syncStatus = useGameStore((s) => s.syncStatus);
   const session = useGameStore((s) => s.session);
   const pending = session?.mode === 'remote' ? session.pending.length : 0;
+  const battles = useGameStore((s) => s.game?.battles);
+  const [confirming, setConfirming] = useState(false);
+  // Battles with rounds left this turn are played by the AI at the end of the turn.
+  const autoPlayed = (battles ?? []).filter((b) => roundsLeft(b) > 0);
+  const onEndTurn = () => {
+    if (autoPlayed.length > 0 && !confirming) return setConfirming(true);
+    setConfirming(false);
+    endTurn();
+  };
 
   return (
     <div className="top-bar">
@@ -49,10 +60,23 @@ export function TopBar() {
           {session?.mode === 'remote' ? '☁ ' : ''}
           {SYNC_LABEL[syncStatus]}
         </span>
-        <button className="end-turn" onClick={endTurn}>
-          End turn
+        <button className="end-turn" onClick={onEndTurn}>
+          {confirming ? 'End turn anyway' : 'End turn'}
         </button>
       </div>
+      {confirming && (
+        <div className="end-turn-warning">
+          <b>These battles will be auto-played:</b>
+          {autoPlayed.map((b) => (
+            <div key={b.id}>
+              {battleLabel(b)} · {roundsLeft(b)} rounds
+            </div>
+          ))}
+          <button className="link" onClick={() => setConfirming(false)}>
+            Cancel
+          </button>
+        </div>
+      )}
     </div>
   );
 }

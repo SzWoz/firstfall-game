@@ -171,7 +171,9 @@ apps/server/test/  integration tests against firstfall_test (helpers.ts: createT
 
 apps/web/src/
   api/client.ts    typed fetch wrapper for the API (ApiRequestError)
-  store/           gameStore.ts (sessions: local guest | remote; sync queue), persistence.ts (IndexedDB)
+  store/           gameStore.ts (sessions: local guest | remote; sync queue; battle view, drafted
+                   orders and playback), battle.ts (round preview on a clone, planned unit state),
+                   persistence.ts (IndexedDB)
   render/          R3F scenes: SystemView, PlanetView, Structures, UnitMesh, TextSprite,
                    Forests (instanced trees), Features (instanced feature markers);
                    planet/scatter.ts holds their shared placement helpers
@@ -184,10 +186,13 @@ apps/web/src/
                    (globe, ocean, river ribbons, grid lines, cell overlays, anchors),
                    terrainMaterial.ts (shader detail), waterMaterial.ts (ocean + river water),
                    Globe.tsx, CellOverlay.tsx, placement.ts, cameraController.ts (planet camera)
+  render/battle/   BattleView.tsx (third view: tactical field, units, planning overlays, round
+                   playback), layout.ts (cell positions, timeline sampling)
   render/terrain/  looks.ts (ground texture sets and variants), textureArrays.ts (packs the photos
                    into two texture arrays for the triplanar splat)
   ui/              MainMenu (auth, game list, guest), TopBar/ResourceBar, SelectionPanel, DistrictPicker,
-                   DistrictView (zoomed-in district: building and upgrade slots, level), LogPanel, HUD
+                   DistrictView (zoomed-in district: building and upgrade slots, level),
+                   BattlePanel (battle planning, battles list), LogPanel, HUD
 ```
 
 ## API

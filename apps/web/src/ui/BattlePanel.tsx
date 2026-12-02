@@ -1,0 +1,177 @@
+import { getBattle } from '@firstfall/sim/battle/engage';
+import {
+  BATTLE_STANCES,
+  battleOrdersError,
+  hitChanceFrom,
+  targetOf,
+} from '@firstfall/sim/battle/query';
+import { battleRoundError } from '@firstfall/sim/commands';
+import { BALANCE } from '@firstfall/sim/data/balance';
+import { UNITS } from '@firstfall/sim/data/units';
+import type { BattleResult, BattleState, BattleStep, UnitOrder } from '@firstfall/sim/types';
+import { battleLabel, plannedBattle, roundsLeft } from '../store/battle';
+import { useGameStore } from '../store/gameStore';
+
+function resultText(r: BattleResult): string {
+  const won = r.winner === 'player';
+  if (r.reason === 'retreat') return 'Your troops retreated.';
+  if (r.reason === 'timeout')
+    return won ? 'Victory: the attackers withdrew.' : 'Defeat: time ran out.';
+  return won ? 'Victory: the enemy is wiped out.' : 'Defeat: your troops are wiped out.';
+}
+
+function stepText(battle: BattleState, unitId: string, steps: BattleStep[], i: number): string {
+  const s = steps[i] as BattleStep;
+  if (s.kind === 'move') return `move ${s.path.length}`;
+  const t = targetOf(battle, s.target);
+  if (!t) return `${s.kind} (gone)`;
+  // Hit chance from where the unit stands when it fires (after the moves before this step).
+  const before = plannedBattle(battle, { unitId, stance: 'hold', steps: steps.slice(0, i) });
+  const me = before.units.find((u) => u.id === unitId);
+  const chance = me ? hitChanceFrom(battle.field, me.type, me.cell, t.cell) : 0;
+  const target = battle.units.find((u) => u.id === t.id);
+  const name = target ? UNITS[target.type].name : 'nest';
+  return `${s.kind === 'melee' ? 'strike' : 'shoot'} ${name} ${chance}%`;
+}
+
+function sideLine(battle: BattleState, owner: 'player' | 'fauna'): string {
+  const field = battle.units.filter((u) => u.owner === owner).length;
+  const queued = battle.queues[owner].length;
+  const nest = battle.structures.filter((s) => s.owner === owner);
+  return `${field} on field, ${queued} queued${nest.length ? `, nest ${nest[0]?.hp} hp` : ''}`;
+}
+
+export function BattlePanel() {
+  const game = useGameStore((s) => s.game);
+  const battleView = useGameStore((s) => s.battleView);
+  const plan = useGameStore((s) => s.battlePlan);
+  const playback = useGameStore((s) => s.battlePlayback);
+  const store = useGameStore.getState;
+  const battle = game && battleView ? getBattle(game, battleView.battleId) : undefined;
+  const result = !battle ? playback?.result : undefined;
+
+  if (!battle) {
+    return (
+      <div className="battle-panel">
+        <div className="panel-title">Battle over</div>
+        <div className="battle-result">
+          {result ? resultText(result) : 'This battle has ended.'}
+        </div>
+        <div className="battle-actions">
+          {playback && <button onClick={() => store().replayBattleRound()}>Replay round</button>}
+          <button className="primary" onClick={() => store().closeBattle()}>
+            Map
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const orders: UnitOrder[] = Object.values(plan?.orders ?? {}).filter((o) =>
+    battle.units.some((u) => u.id === o.unitId),
+  );
+  const blocked =
+    battleRoundError(game as NonNullable<typeof game>, battle.id) ??
+    battleOrdersError(battle, 'player', orders);
+  const mine = battle.units.filter((u) => u.owner === 'player');
+  const left = roundsLeft(battle);
+
+  return (
+    <div className="battle-panel">
+      <div className="panel-title">
+        Battle · round {battle.round + 1}{' '}
+        <small>
+          {left} of {BALANCE.battleRoundsPerTurn} rounds left this turn
+        </small>
+      </div>
+      <div className="battle-sides">
+        <div className="side player">You: {sideLine(battle, 'player')}</div>
+        <div className="side fauna">Fauna: {sideLine(battle, 'fauna')}</div>
+      </div>
+      <div className="battle-units">
+        {mine.map((u) => {
+          const order = plan?.orders[u.id];
+          const apLeft = plannedBattle(battle, order).units.find((x) => x.id === u.id)?.ap ?? 0;
+          const stance = order?.stance ?? u.stance;
+          return (
+            <div
+              key={u.id}
+              className={`battle-unit ${plan?.selected === u.id ? 'selected' : ''}`}
+              onClick={() => store().selectBattleUnit(u.id)}
+            >
+              <div className="row">
+                <b>{UNITS[u.type].name}</b>
+                <span>
+                  {u.hp}/{UNITS[u.type].maxHp} hp · AP {apLeft}/{u.ap}
+                </span>
+              </div>
+              <div className="stances" onClick={(e) => e.stopPropagation()}>
+                {BATTLE_STANCES.map((s) => (
+                  <button
+                    key={s}
+                    className={s === stance ? 'on' : ''}
+                    onClick={() => store().setBattleStance(u.id, s)}
+                  >
+                    {s}
+                  </button>
+                ))}
+              </div>
+              {order && order.steps.length > 0 && (
+                <div className="steps">
+                  {order.steps.map((_, i) => stepText(battle, u.id, order.steps, i)).join(' → ')}
+                  <button
+                    className="link"
+                    onClick={(e) => (e.stopPropagation(), store().clearBattleOrders(u.id))}
+                  >
+                    clear
+                  </button>
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+      <div className="hint">
+        Select a unit, click a blue cell to move, a red enemy to attack. Drag turns the camera,
+        right drag pans, the wheel zooms.
+      </div>
+      {blocked && <div className="hint warn">{blocked}</div>}
+      <div className="battle-actions">
+        <button
+          className="primary"
+          disabled={Boolean(blocked)}
+          onClick={() => store().submitBattleOrders()}
+        >
+          Execute round
+        </button>
+        <button disabled={left === 0} onClick={() => store().autoResolveBattle()}>
+          Auto-resolve
+        </button>
+        <button onClick={() => store().clearBattleOrders()}>Clear orders</button>
+        <button disabled={!playback} onClick={() => store().replayBattleRound()}>
+          Replay round
+        </button>
+        <button onClick={() => store().retreatBattle()}>Retreat</button>
+        <button onClick={() => store().closeBattle()}>Map</button>
+      </div>
+    </div>
+  );
+}
+
+/** Battles on the map: a small list (each opens its view) and the end-of-turn warning. */
+export function BattlesList() {
+  const battles = useGameStore((s) => s.game?.battles);
+  const openBattle = useGameStore((s) => s.openBattle);
+  if (!battles || battles.length === 0) return null;
+  return (
+    <div className="battles-list">
+      <div className="panel-title">Battles</div>
+      {battles.map((b) => (
+        <button key={b.id} onClick={() => openBattle(b.id)}>
+          {battleLabel(b)}
+          {roundsLeft(b) > 0 && <small> · {roundsLeft(b)} rounds left</small>}
+        </button>
+      ))}
+    </div>
+  );
+}

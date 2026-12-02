@@ -15,6 +15,8 @@ interface Props {
   /** Place within the tile (model units) and size, for units standing in an army. */
   offset?: [number, number];
   size?: number;
+  /** Fighting in a tactical battle (drawn with a red ring). */
+  engaged?: boolean;
 }
 
 export function UnitMesh({
@@ -26,6 +28,7 @@ export function UnitMesh({
   onClick,
   offset = [0, 0],
   size = 1,
+  engaged = false,
 }: Props) {
   const def = UNITS[unit.type];
   const hpFrac = Math.max(0, unit.hp / def.maxHp);
@@ -56,6 +59,12 @@ export function UnitMesh({
               emissive={selected ? '#701a75' : '#000'}
               flatShading
             />
+          </mesh>
+        )}
+        {engaged && (
+          <mesh position={[0, 0.04, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+            <ringGeometry args={[0.3, 0.4, 16]} />
+            <meshBasicMaterial color="#ef4444" />
           </mesh>
         )}
         {/* HP bar */}
