@@ -20,7 +20,8 @@
  * opacity, while specular, sky reflection and foam are added on top, so the glint stays bright
  * over transparent shallows.
  */
-import { Color, MeshStandardMaterial, type IUniform } from 'three';
+import { Color, Matrix3, MeshStandardMaterial, Vector3, Vector4, type IUniform } from 'three';
+import { valueNoiseGlsl } from './noiseGlsl';
 
 /** Uniforms shared by a water material's shader; animate `uTime` (seconds) every frame. */
 export interface WaterUniforms {
@@ -64,26 +65,16 @@ const OCEAN = {
 };
 
 const WAVE_COUNT = 10;
+/**
+ * The waves move the water's vertices only within this distance of the camera (world units):
+ * farther out the movement is below a pixel. Fades out over the last third.
+ */
+export const OCEAN_WAVE_RANGE = 45;
 const WAVE_SHRINK = 0.72;
 
 const WATER_COMMON_GLSL = /* glsl */ `
   uniform float uTime;
-  float wwHash(vec3 p) {
-    p = fract(p * 0.3183099 + 0.1);
-    p *= 17.0;
-    return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
-  }
-  float wwNoise(vec3 x) {
-    vec3 i = floor(x);
-    vec3 f = fract(x);
-    f = f * f * (3.0 - 2.0 * f);
-    return mix(
-      mix(mix(wwHash(i), wwHash(i + vec3(1, 0, 0)), f.x),
-          mix(wwHash(i + vec3(0, 1, 0)), wwHash(i + vec3(1, 1, 0)), f.x), f.y),
-      mix(mix(wwHash(i + vec3(0, 0, 1)), wwHash(i + vec3(1, 0, 1)), f.x),
-          mix(wwHash(i + vec3(0, 1, 1)), wwHash(i + vec3(1, 1, 1)), f.x), f.y),
-      f.z);
-  }
+  ${valueNoiseGlsl('ww')}
   float wwFbm(vec3 p) {
     float s = 0.0;
     float a = 0.5;
@@ -143,10 +134,47 @@ const WATER_FRAGMENT_GLSL = /* glsl */ `
   }
 `;
 
+/**
+ * Per-wave constants of the wave sum, computed once here instead of per pixel and vertex. Waves
+ * come mostly from one prevailing direction, each spread around it by a rotating offset (a fixed
+ * rotation applied once per wave); wavelengths shrink by WAVE_SHRINK and slopes by 0.93 per wave;
+ * speeds follow deep-water dispersion (w = sqrt(g k), g = 0.45). Returns `dir` (unit direction,
+ * vec3 each), `kwa` (k, angular speed, amplitude, wavelength) and `slope` per wave, plus the
+ * summed slope.
+ */
+function waveConstants(
+  waveLength: number,
+  waveSlope: number,
+  waveSpeed: number,
+): { dir: Vector3[]; kwa: Vector4[]; slope: number[]; total: number } {
+  const d0 = new Vector3(0.62, 0.21, 0.75).normalize();
+  const r = new Vector3(0, 0.8, -0.6);
+  // GLSL mat3(...) is column-major: these are the columns.
+  const rot = new Matrix3().set(0.36, -0.8, 0.48, 0.48, 0.6, 0.64, -0.8, 0.0, 0.6);
+  const dir: Vector3[] = [];
+  const kwa: Vector4[] = [];
+  const slope: number[] = [];
+  let len = waveLength;
+  let sl = waveSlope;
+  let total = 0;
+  for (let i = 0; i < WAVE_COUNT; i++) {
+    const k = (2 * Math.PI) / len;
+    dir.push(d0.clone().addScaledVector(r, 0.85).normalize());
+    kwa.push(new Vector4(k, Math.sqrt(0.45 * k) * waveSpeed, sl / k, len));
+    slope.push(sl);
+    total += sl;
+    r.applyMatrix3(rot);
+    len *= WAVE_SHRINK;
+    sl *= 0.93;
+  }
+  return { dir, kwa, slope, total };
+}
+
 const OCEAN_WAVES_GLSL = /* glsl */ `
-  uniform float uWaveLength;
-  uniform float uWaveSlope;
-  uniform float uWaveSpeed;
+  uniform vec3 uWaveDir[${WAVE_COUNT}];
+  uniform vec4 uWaveKwa[${WAVE_COUNT}];
+  uniform float uWaveSlopes[${WAVE_COUNT}];
+  uniform float uWaveTotal;
   // Low-frequency "wind" field: rougher and calmer patches of sea drifting slowly.
   float wwWind(vec3 up) {
     return 0.65 + 0.7 * wwFbm(up * 3.0 + vec3(0.0, uTime * 0.004, uTime * 0.003));
@@ -157,43 +185,29 @@ const OCEAN_WAVES_GLSL = /* glsl */ `
   float wwWaves(vec3 p, float footprint, out vec3 grad, out float lod, out float crest) {
     float h = 0.0;
     grad = vec3(0.0);
-    // Waves come mostly from one prevailing direction, each spread around it by a rotating
-    // offset (a fixed rotation applied once per wave).
-    vec3 d0 = normalize(vec3(0.62, 0.21, 0.75));
-    vec3 r = vec3(0.0, 0.8, -0.6);
-    mat3 rot = mat3(
-      0.36, 0.48, -0.8,
-      -0.8, 0.6, 0.0,
-      0.48, 0.64, 0.6);
-    float len = uWaveLength;
-    float slope = uWaveSlope;
-    float total = 0.0;
     float kept = 0.0;
     float maxH = 0.0;
     for (int i = 0; i < ${WAVE_COUNT}; i++) {
+      vec4 kwa = uWaveKwa[i];
+      float len = kwa.w;
       float fade = 1.0 - smoothstep(0.08, 0.3, footprint / len);
       // Waves shorter than a few pixels are faded out completely: skip their work.
       if (fade > 0.0) {
-        float k = 6.2831853 / len;
-        float w = sqrt(0.45 * k) * uWaveSpeed;
-        float a = slope / k;
+        float k = kwa.x;
+        float a = kwa.z;
         // Each wave train comes and goes in patches a few wavelengths wide: breaks up the
         // lattice that a plain sum of sines shows in the sun glint.
         fade *= 0.25 + 1.2 * wwNoise(p * (0.45 / len) + float(i) * 7.31);
-        vec3 d = normalize(d0 + 0.85 * r);
-        float x = k * dot(d, p) - w * uTime + float(i) * 1.93;
+        vec3 d = uWaveDir[i];
+        float x = k * dot(d, p) - kwa.y * uTime + float(i) * 1.93;
         float e = exp(sin(x) - 1.0);
         h += a * fade * e;
         grad += (a * fade * e * cos(x) * k) * d;
         maxH += a * fade;
-        kept += slope * fade;
+        kept += uWaveSlopes[i] * fade;
       }
-      total += slope;
-      r = rot * r;
-      len *= ${WAVE_SHRINK};
-      slope *= 0.93;
     }
-    lod = 1.0 - kept / total;
+    lod = 1.0 - kept / uWaveTotal;
     crest = maxH > 1e-5 ? h / maxH : 0.0;
     return h;
   }
@@ -216,11 +230,13 @@ export function createOceanMaterial(): WaterMaterial {
     transparent: true,
     premultipliedAlpha: true,
   }) as WaterMaterial;
+  const waves = waveConstants(OCEAN.waveLength, OCEAN.waveSlope, OCEAN.waveSpeed);
   const uniforms: WaterUniforms = {
     uTime: { value: 0 },
-    uWaveLength: { value: OCEAN.waveLength },
-    uWaveSlope: { value: OCEAN.waveSlope },
-    uWaveSpeed: { value: OCEAN.waveSpeed },
+    uWaveDir: { value: waves.dir },
+    uWaveKwa: { value: waves.kwa },
+    uWaveSlopes: { value: waves.slope },
+    uWaveTotal: { value: waves.total },
     uDisplace: { value: OCEAN.displace },
     uRipple: { value: OCEAN.ripple },
     uAbsorb: { value: OCEAN.absorb },
@@ -261,15 +277,19 @@ export function createOceanMaterial(): WaterMaterial {
         vObjToView2 = normalMatrix[2];
         {
           // Long waves only (a coarse footprint from camera distance), none at the shore so the
-          // waterline stays put.
+          // waterline stays put, and none far away, where the few hundredths of a unit they
+          // move the surface are below a pixel (most of the globe from orbit skips the work).
           vec3 wp = (modelMatrix * vec4(position, 1.0)).xyz;
-          float foot = 0.004 * distance(wp, cameraPosition);
-          vec3 g;
-          float lod;
-          float crest;
-          float hv = wwWaves(position, foot, g, lod, crest);
-          float keep = smoothstep(0.02, 0.15, seaDepth);
-          transformed += normalize(position) * (hv * uDisplace * keep);
+          float dist = distance(wp, cameraPosition);
+          float keep = smoothstep(0.02, 0.15, seaDepth)
+            * (1.0 - smoothstep(${OCEAN_WAVE_RANGE * 0.65}, ${OCEAN_WAVE_RANGE.toFixed(1)}, dist));
+          if (keep > 0.0) {
+            vec3 g;
+            float lod;
+            float crest;
+            float hv = wwWaves(position, 0.004 * dist, g, lod, crest);
+            transformed += normalize(position) * (hv * uDisplace * keep);
+          }
         }`,
       );
     shader.fragmentShader = shader.fragmentShader

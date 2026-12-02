@@ -8,6 +8,7 @@
  * only show on the sea floor. Visual only.
  */
 import { Color, MeshStandardMaterial } from 'three';
+import { valueNoiseGlsl } from './noiseGlsl';
 import { ROCK_SET, SNOW_SET, TEXTURE_LAYERS, TEXTURE_SETS } from '../terrain/looks';
 import type { GroundTextures } from '../terrain/textureArrays';
 import { LAND_SCALE, SET_COUNT } from './surface';
@@ -34,22 +35,7 @@ const NOISE_GLSL = /* glsl */ `
   uniform vec3 uSetTint[${SET_COUNT}];
   uniform float uLayerExposure[${LAYER_COUNT}];
 
-  float ffHash(vec3 p) {
-    p = fract(p * 0.3183099 + 0.1);
-    p *= 17.0;
-    return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
-  }
-  float ffNoise(vec3 x) {
-    vec3 i = floor(x);
-    vec3 f = fract(x);
-    f = f * f * (3.0 - 2.0 * f);
-    return mix(
-      mix(mix(ffHash(i), ffHash(i + vec3(1, 0, 0)), f.x),
-          mix(ffHash(i + vec3(0, 1, 0)), ffHash(i + vec3(1, 1, 0)), f.x), f.y),
-      mix(mix(ffHash(i + vec3(0, 0, 1)), ffHash(i + vec3(1, 0, 1)), f.x),
-          mix(ffHash(i + vec3(0, 1, 1)), ffHash(i + vec3(1, 1, 1)), f.x), f.y),
-      f.z);
-  }
+  ${valueNoiseGlsl('ff')}
   float ffFbm(vec3 p) {
     float s = 0.0;
     float a = 0.5;
