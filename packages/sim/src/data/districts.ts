@@ -1,4 +1,18 @@
-import type { DistrictId, Resources, TerrainId, UnitTypeId } from '../types';
+import type {
+  DistrictId,
+  ResourceType,
+  Resources,
+  TerrainId,
+  TileStatId,
+  UnitTypeId,
+} from '../types';
+
+/** +1 `resource` per turn for every `per` points of the tile's `stat` (see sim/tileStats.ts). */
+export interface StatYield {
+  stat: TileStatId;
+  resource: ResourceType;
+  per: number;
+}
 
 export interface DistrictDef {
   id: DistrictId;
@@ -9,6 +23,8 @@ export interface DistrictDef {
   /** Per-turn income added by this district. */
   income: Partial<Resources>;
   allowedTerrain: TerrainId[];
+  /** Bonus income from the stats of the tile it stands on. */
+  statYield: StatYield[];
   /** Extra player unit capacity provided. */
   unitCap: number;
   /** Unit types this district allows the city to train. */
@@ -22,6 +38,10 @@ export const DISTRICTS: Record<DistrictId, DistrictDef> = {
     color: '#e0d7c6',
     cost: 15,
     income: { energy: 2 },
+    statYield: [
+      { stat: 'sunlight', resource: 'energy', per: 2 },
+      { stat: 'geothermal', resource: 'energy', per: 2 },
+    ],
     allowedTerrain: ['plains', 'forest', 'sand', 'hills'],
     unitCap: 2,
     enablesUnits: [],
@@ -32,6 +52,7 @@ export const DISTRICTS: Record<DistrictId, DistrictDef> = {
     color: '#e3c24a',
     cost: 10,
     income: { food: 3 },
+    statYield: [{ stat: 'fertility', resource: 'food', per: 2 }],
     allowedTerrain: ['plains', 'forest'],
     unitCap: 0,
     enablesUnits: [],
@@ -42,6 +63,7 @@ export const DISTRICTS: Record<DistrictId, DistrictDef> = {
     color: '#b5651d',
     cost: 10,
     income: { materials: 3 },
+    statYield: [{ stat: 'minerals', resource: 'materials', per: 2 }],
     allowedTerrain: ['hills', 'mountains'],
     unitCap: 0,
     enablesUnits: [],
@@ -52,6 +74,7 @@ export const DISTRICTS: Record<DistrictId, DistrictDef> = {
     color: '#c0392b',
     cost: 25,
     income: {},
+    statYield: [],
     allowedTerrain: ['plains', 'sand'],
     unitCap: 0,
     enablesUnits: ['marine'],

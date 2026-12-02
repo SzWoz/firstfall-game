@@ -134,6 +134,7 @@ packages/sim/src/
   rivers.ts     river polylines traced on a fine internal lattice (priority flood, flow)
   newGame.ts    createNewGame(seed), CURRENT_SAVE_VERSION
   queries.ts    read-only helpers: territory, income, unit cap, lookups, formatYear
+  tileStats.ts  derived tile stats (sources, totals) and district yields (+ tileStats.test.ts)
   commands.ts   Command union, applyCommand, buildDistrictError (+ commands.test.ts)
   actions.ts    GameAction, applyAction, replay, replayFromSeed, SIM_VERSION (+ actions.test.ts)
   movement.ts   Dijkstra pathing, reachableTiles
@@ -143,7 +144,9 @@ packages/sim/src/
   draft.ts      cloneState, allocId, pushLog (draft-only helpers)
   testing.ts    hand-built fixtures for tests (makeTestState, addUnit, setTerrain, line, neighbors)
   data/         static, typed definitions: terrain.ts, districts.ts, units.ts, balance.ts,
-                planetgen.ts (all planet generator knobs, incl. the planet sizes)
+                planetgen.ts (all planet generator knobs, incl. the planet sizes and features),
+                features.ts (resource features), tileStats.ts (stat defs, terrain base stats,
+                STAT_RULES)
 
 packages/protocol/src/index.ts   GameActionSchema, CreateGameBodySchema, PostActionsBodySchema,
                                  GameSummary/GameDetail/PostActionsResponse, ApiError codes
@@ -160,7 +163,9 @@ apps/server/test/  integration tests against firstfall_test (helpers.ts: createT
 apps/web/src/
   api/client.ts    typed fetch wrapper for the API (ApiRequestError)
   store/           gameStore.ts (sessions: local guest | remote; sync queue), persistence.ts (IndexedDB)
-  render/          R3F scenes: SystemView, PlanetView, Structures, UnitMesh, TextSprite
+  render/          R3F scenes: SystemView, PlanetView, Structures, UnitMesh, TextSprite,
+                   Forests (instanced trees), Features (instanced feature markers);
+                   planet/scatter.ts holds their shared placement helpers
   render/planet/   globe: surface.ts (height/color field from tiles), rivers.ts (river courses
                    splined from map.rivers; carves beds and valleys into the surface), geometry.ts
                    (globe, ocean, river ribbons, grid lines, cell overlays, anchors),
@@ -188,8 +193,22 @@ Every error body has the `ApiError` shape `{ error, code, failedAt?, seq? }`.
 ## Game rules (current slice)
 
 - Resources: food, materials and energy. Income per turn is the city center
-  (`BALANCE.cityCenterIncome`) plus district income, minus unit food upkeep. Shown in the HUD as
-  `(+n)`.
+  (`BALANCE.cityCenterIncome`) plus district income (base `income` plus the tile stat bonus, see
+  below), minus unit food upkeep. Shown in the HUD as `(+n)`.
+- Tile stats (`sim/tileStats.ts`, never stored): `fertility`, `sunlight`, `minerals`,
+  `geothermal`. A land tile's stats are the sum of its terrain's base stats (`TERRAIN_STATS`), every
+  matching situational rule (`STAT_RULES`: river floodplain, desert oasis, coast, forest edge,
+  equatorial sun, low polar sun, high altitude, mountain foothills) and its feature, each clamped
+  to >= 0. Water and nests have none. `tileStatSources` gives the breakdown the UI shows. A
+  district earns +1 `resource` per `per` points of a stat (`DistrictDef.statYield`): farm food per
+  2 fertility, mine materials per 2 minerals, habitat energy per 2 sunlight and per 2 geothermal.
+  `districtYield(map, cell, district)` is the full income; use it, never re-derive bonuses in UI.
+- Features (`Tile.feature`, `sim/data/features.ts`): `oreDeposit` (+3 minerals), `crystalField`
+  (+2 sunlight +1 minerals), `geothermalVent` (+4 geothermal), `fertileGrove` (+3 fertility).
+  Generated with the map (`placeFeatures` in `mapgen.ts`, knobs in `PLANETGEN.features`): per
+  feature, clustered noise plus terrain/river/neighbor biases scores the eligible land cells and
+  the top `density` share gets it; one feature per tile, never on nests, water or the start cell.
+  At least one feature that helps a buildable district lies within 3 cells of the start.
 - Territory = every tile the city owns (center and districts) plus their neighbors. A district can
   be built on any undeveloped tile inside the territory or directly next to it. It costs materials
   and must stand on allowed terrain.
@@ -254,7 +273,7 @@ Every error body has the `ApiError` shape `{ error, code, failedAt?, seq? }`.
 
 1. Add its id to `DistrictId` in `packages/sim/src/types.ts`.
 2. Add a `DistrictDef` entry to `DISTRICTS` in `packages/sim/src/data/districts.ts` (cost, income,
-   allowedTerrain, unitCap, enablesUnits, color). TypeScript will flag the missing record key
+   allowedTerrain, statYield, unitCap, enablesUnits, color). TypeScript will flag the missing record key
    until you do. The protocol schema picks up the new id automatically from `DISTRICT_IDS`.
 3. If it only produces resources, unit capacity or unit training, you're done: income, cap,
    training checks, the build UI and the picker all read `DISTRICTS`.
@@ -263,6 +282,17 @@ Every error body has the `ApiError` shape `{ error, code, failedAt?, seq? }`.
    code, except for purely visual choices such as `structureHeight` in `render/layout.ts`.
 5. Add or extend tests in `packages/sim/src/*.test.ts`. Bump `SIM_VERSION`, because existing logs
    may replay differently.
+
+## How to add a tile stat rule or a feature
+
+- A situational stat rule: append a `StatRule` (`applies(ctx)`, `add`, `label`) to `STAT_RULES` in
+  `sim/data/tileStats.ts`. Stats, income, the UI breakdown and previews pick it up.
+- A new feature: add its id to `FeatureId` (types.ts), a `FeatureDef` to `FEATURES`
+  (`sim/data/features.ts`), its placement biases and order in `PLANETGEN.features`, and a look in
+  `apps/web/src/render/Features.tsx` (a `Record<FeatureId, …>`, so it won't compile without one).
+- A new stat: add it to `TileStatId`, `TILE_STATS` and `emptyStats`, then let some district use it
+  in `statYield`.
+- All of these change income or maps: add tests and bump `SIM_VERSION`.
 
 ## How to add a new unit type
 

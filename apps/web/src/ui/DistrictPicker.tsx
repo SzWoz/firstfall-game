@@ -1,17 +1,22 @@
 import { DISTRICT_IDS, DISTRICTS } from '@firstfall/sim/data/districts';
 import { TERRAIN } from '@firstfall/sim/data/terrain';
-import type { Resources } from '@firstfall/sim/types';
+import { getMap } from '@firstfall/sim/queries';
+import { districtYield } from '@firstfall/sim/tileStats';
 import { useGameStore } from '../store/gameStore';
-
-function incomeText(income: Partial<Resources>): string {
-  const parts = Object.entries(income).map(([k, v]) => `+${v} ${k}`);
-  return parts.length ? parts.join(', ') : 'no income';
-}
+import { resourcesText, statYieldText } from './yieldText';
 
 export function DistrictPicker() {
   const buildMode = useGameStore((s) => s.buildMode);
   const setBuildMode = useGameStore((s) => s.setBuildMode);
   const materials = useGameStore((s) => s.game?.resources.materials ?? 0);
+  const game = useGameStore((s) => s.game);
+  const planetId = useGameStore((s) => s.activePlanetId);
+  const selection = useGameStore((s) => s.selection);
+  // Before build mode: yields for the selected undeveloped tile. In build mode the globe labels
+  // the hovered target instead (HoverRing in render/PlanetView.tsx).
+  const map = game && planetId ? getMap(game, planetId) : undefined;
+  const selectedTile = map && selection?.kind === 'tile' ? map.tiles[selection.at] : undefined;
+  const target = selectedTile && !selectedTile.ownerCityId ? selectedTile : undefined;
   return (
     <div className="district-picker">
       <div className="panel-title">
@@ -20,7 +25,15 @@ export function DistrictPicker() {
       <div className="district-buttons">
         {DISTRICT_IDS.map((id) => {
           const d = DISTRICTS[id];
-          const extra = [incomeText(d.income)];
+          const extra = [resourcesText(d.income)];
+          const statText = d.statYield.map(statYieldText);
+          const allowed = target ? d.allowedTerrain.includes(target.terrain) : false;
+          const here =
+            map && target
+              ? allowed
+                ? `Here: ${resourcesText(districtYield(map, target.cell, id))}`
+                : `Not on ${TERRAIN[target.terrain].name}`
+              : undefined;
           if (d.unitCap) extra.push(`+${d.unitCap} unit cap`);
           if (d.enablesUnits.length) extra.push(`trains ${d.enablesUnits.join(', ')}`);
           return (
@@ -29,12 +42,23 @@ export function DistrictPicker() {
               className={`district-btn ${buildMode === id ? 'active' : ''}`}
               disabled={materials < d.cost}
               onClick={() => setBuildMode(buildMode === id ? null : id)}
-              title={`Allowed on: ${d.allowedTerrain.map((t) => TERRAIN[t].name).join(', ')}`}
+              title={[
+                `Allowed on: ${d.allowedTerrain.map((t) => TERRAIN[t].name).join(', ')}`,
+                ...statText.map((t) => `Bonus: ${t}`),
+              ].join('\n')}
             >
               <span className="swatch" style={{ background: d.color }} />
               <span className="district-name">{d.name}</span>
               <span className="district-cost">{d.cost} mat</span>
               <span className="district-info">{extra.join(' · ')}</span>
+              {statText.length > 0 && (
+                <span className="district-info district-stat-yield">{statText.join(' · ')}</span>
+              )}
+              {here && (
+                <span className={`district-info district-here ${allowed ? '' : 'not-allowed'}`}>
+                  {here}
+                </span>
+              )}
             </button>
           );
         })}

@@ -20,6 +20,17 @@ export type TerrainId =
   | 'swamp'
   | 'alienNest';
 export type DistrictId = 'habitat' | 'farm' | 'mine' | 'barracks';
+/**
+ * Something sitting on a tile on top of its terrain (an ore vein, a vent...). Generated with the
+ * map; adds to the tile's stats (see data/features.ts and tileStats.ts).
+ */
+export type FeatureId = 'oreDeposit' | 'crystalField' | 'geothermalVent' | 'fertileGrove';
+/**
+ * Natural qualities of a tile, derived (never stored) from its terrain, river, neighbors,
+ * latitude and feature. Districts turn them into extra income (DistrictDef.statYield).
+ */
+export type TileStatId = 'fertility' | 'sunlight' | 'minerals' | 'geothermal';
+export type TileStats = Record<TileStatId, number>;
 export type UnitTypeId = 'marine' | 'crawler';
 export type Owner = 'player' | 'fauna';
 
@@ -41,6 +52,8 @@ export interface Tile {
    * terrain; the river has no gameplay effect of its own.
    */
   hasRiver?: true;
+  /** A resource feature on this tile (generated with the map). */
+  feature?: FeatureId;
   /** City id owning this tile's city center or district. */
   ownerCityId?: string;
   district?: DistrictId;

@@ -3,8 +3,11 @@
   "configurations": [
     {
       "name": "firstfall-dev",
-      "runtimeExecutable": "npm",
-      "runtimeArgs": ["run", "dev", "-w", "@firstfall/web", "--", "--port", "5174", "--strictPort"],
+      "runtimeExecutable": "/bin/zsh",
+      "runtimeArgs": [
+        "-c",
+        "export NVM_DIR=\"$HOME/.nvm\"; [ -s \"$NVM_DIR/nvm.sh\" ] && . \"$NVM_DIR/nvm.sh\" && nvm use --silent >/dev/null; npm run dev -w @firstfall/web -- --port 5174 --strictPort"
+      ],
       "port": 5174
     }
   ]

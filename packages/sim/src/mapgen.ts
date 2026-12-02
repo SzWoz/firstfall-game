@@ -1,5 +1,7 @@
 /** Procedural generation of the star system and planet surfaces. Fully seeded. */
 import { BALANCE } from './data/balance';
+import { DISTRICTS } from './data/districts';
+import { FEATURES } from './data/features';
 import { PLANETGEN } from './data/planetgen';
 import {
   cellAtDirection,
@@ -16,7 +18,15 @@ import { makeFractalNoise, makeRidgedNoise } from './noise';
 import { isPassable } from './queries';
 import { traceRivers } from './rivers';
 import { random, randomInt, randomPick, shuffled, type RngHolder } from './rng';
-import type { Planet, PlanetKind, PlanetMap, StarSystem, TerrainId, Tile } from './types';
+import type {
+  FeatureId,
+  Planet,
+  PlanetKind,
+  PlanetMap,
+  StarSystem,
+  TerrainId,
+  Tile,
+} from './types';
 
 const SYLLABLES = [
   'ka',
@@ -635,6 +645,78 @@ function placeNests(rng: RngHolder, map: PlanetMap, start: CellId): void {
   }
 }
 
+/** True when `feature` adds to a stat that some district buildable on `terrain` turns into income. */
+export function featureBoostsDistrictOn(feature: FeatureId, terrain: TerrainId): boolean {
+  const stats = FEATURES[feature].stats;
+  return Object.values(DISTRICTS).some(
+    (d) => d.allowedTerrain.includes(terrain) && d.statYield.some((y) => (stats[y.stat] ?? 0) > 0),
+  );
+}
+
+/**
+ * Places resource features (data/features.ts) on land, clustered by noise; see
+ * `PLANETGEN.features`. Never on water, nests or the start cell; at most one per tile. Then makes
+ * sure the start area holds a feature that boosts a district buildable on its tile.
+ */
+function placeFeatures(rng: RngHolder, map: PlanetMap, start: CellId): void {
+  const grid = getGrid(map.frequency);
+  const cfg = PLANETGEN.features;
+  const s = sizeScale(map.frequency);
+  const isLand = (t: Tile | undefined) => isPassable(t) && t?.terrain !== 'alienNest';
+  const isWaterTile = (t: Tile | undefined) => t?.terrain === 'water' || t?.terrain === 'deepWater';
+  const free = (t: Tile) => isLand(t) && t.cell !== start && t.feature === undefined;
+
+  for (const id of cfg.order) {
+    const def = FEATURES[id];
+    const bias = cfg.bias[id];
+    const terrainBias = bias.terrain as Partial<Record<TerrainId, number>>;
+    const noise = makeFractalNoise(randomSeed(rng), {
+      frequency: cfg.noiseFrequency * s,
+      octaves: cfg.noiseOctaves,
+    });
+    const eligible = map.tiles.filter(
+      (t) => isLand(t) && t.cell !== start && def.terrain.includes(t.terrain),
+    );
+    const quota = Math.round(def.density * eligible.length);
+    const scored = eligible
+      .filter((t) => t.feature === undefined)
+      .map((t) => {
+        const [x, y, z] = cellCenter(grid, t.cell);
+        const nbs = grid.neighbors[t.cell] as CellId[];
+        let score = noise(x, y, z) + (terrainBias[t.terrain] ?? 0);
+        if (t.hasRiver) score += bias.river;
+        if (nbs.some((n) => map.tiles[n]?.terrain === 'mountains')) score += bias.nearMountains;
+        if (nbs.some((n) => isWaterTile(map.tiles[n]))) score += bias.nearWater;
+        return { tile: t, score };
+      })
+      .sort((a, b) => b.score - a.score || a.tile.cell - b.tile.cell);
+    for (const { tile } of scored.slice(0, quota)) tile.feature = id;
+  }
+
+  // Start guarantee: the player should see the mechanic right away.
+  const area = cellsInRange(grid, start, cfg.startRadius)
+    .map((c) => map.tiles[c] as Tile)
+    .filter((t) => t.cell !== start && isLand(t));
+  const helps = (t: Tile) =>
+    t.feature !== undefined && featureBoostsDistrictOn(t.feature, t.terrain);
+  if (area.some(helps)) return;
+  const byDistance = area
+    .filter(free)
+    .sort(
+      (a, b) =>
+        cellDistance(grid, start, a.cell) - cellDistance(grid, start, b.cell) || a.cell - b.cell,
+    );
+  for (const id of cfg.startFeatures) {
+    const spot = byDistance.find(
+      (t) => FEATURES[id].terrain.includes(t.terrain) && featureBoostsDistrictOn(id, t.terrain),
+    );
+    if (spot) {
+      spot.feature = id;
+      return;
+    }
+  }
+}
+
 /** Generates a playable planet surface of the given grid frequency and the city start cell. */
 export function generatePlanetMap(
   rng: RngHolder,
@@ -646,6 +728,7 @@ export function generatePlanetMap(
       const start = pickStart(map, strict);
       if (start === undefined) continue;
       placeNests(rng, map, start);
+      placeFeatures(rng, map, start);
       return { map, start };
     }
   }
@@ -659,5 +742,6 @@ export function generatePlanetMap(
     t.elevation = 0.05;
   }
   placeNests(rng, map, start);
+  placeFeatures(rng, map, start);
   return { map, start };
 }
