@@ -21,6 +21,11 @@ const ROUND_GAP = 6;
 /** Ticks a dead unit takes to fade out, and a tracer stays visible. */
 const FADE_TICKS = 6;
 const TRACER_TICKS = 3;
+const TURRET_TRACER_TICKS = 6;
+/** Ticks an entering unit takes to rise out of the ground (within the gap after a round). */
+const EMERGE_TICKS = 5;
+/** Height of the hovering turret above its cell (tracers start there). */
+export const TURRET_HOVER = 2.2;
 
 const SQRT3 = Math.sqrt(3);
 
@@ -52,6 +57,8 @@ export interface TracerSample {
   to: [number, number, number];
   hit: boolean;
   melee: boolean;
+  /** A turret trait's shot (drawn from the hovering turret, in its own color). */
+  turret: boolean;
 }
 
 export interface PlaybackSample {
@@ -81,7 +88,8 @@ export function samplePlayback(pb: BattlePlayback, elapsedTicks: number): Playba
   const round = Math.floor(elapsedTicks / span);
   const r = pb.rounds[round];
   if (!r) return { round: undefined, tick: 0, figures: [], structures: [], tracers: [] };
-  const tick = Math.min(BALANCE.battleRoundTicks, elapsedTicks - round * span);
+  const raw = elapsedTicks - round * span;
+  const tick = Math.min(BALANCE.battleRoundTicks, raw);
   const field = r.before.field;
   const pos = (cell: BattleCellId) => cellPosition(field, cell);
 
@@ -134,6 +142,11 @@ export function samplePlayback(pb: BattlePlayback, elapsedTicks: number): Playba
     const alpha =
       died === undefined || tick < died ? 1 : Math.max(0, 1 - (tick - died) / FADE_TICKS);
     if (alpha <= 0) continue;
+    // Units entering the field (reinforcements, brood burrowing out) rise out of the ground.
+    if (entered !== undefined) {
+      const rise = Math.min(1, (raw - entered) / EMERGE_TICKS);
+      p = [p[0], p[1] - (1 - rise) * 0.9, p[2]];
+    }
     figures.push({
       id: u.id,
       owner: u.owner,
@@ -149,8 +162,9 @@ export function samplePlayback(pb: BattlePlayback, elapsedTicks: number): Playba
 
   const tracers: TracerSample[] = [];
   for (const e of r.events) {
-    if ((e.type !== 'hit' && e.type !== 'miss') || tick < e.tick || tick > e.tick + TRACER_TICKS)
-      continue;
+    if (e.type !== 'hit' && e.type !== 'miss') continue;
+    const shown = e.mode === 'turret' ? TURRET_TRACER_TICKS : TRACER_TICKS;
+    if (tick < e.tick || tick > e.tick + shown) continue;
     const from = where.get(e.unitId);
     const to = where.get(e.target);
     if (!from || !to) continue;
@@ -159,7 +173,13 @@ export function samplePlayback(pb: BattlePlayback, elapsedTicks: number): Playba
       e.type === 'hit'
         ? to
         : [to[0] + (to[2] - from[2]) * 0.08, to[1], to[2] - (to[0] - from[0]) * 0.08];
-    tracers.push({ from, to: end, hit: e.type === 'hit', melee: e.mode === 'melee' });
+    tracers.push({
+      from,
+      to: end,
+      hit: e.type === 'hit',
+      melee: e.mode === 'melee',
+      turret: e.mode === 'turret',
+    });
   }
 
   const structures = r.before.structures.map((s) => {

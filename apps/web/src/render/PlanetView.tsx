@@ -358,6 +358,12 @@ export function PlanetView() {
                 if (e.delta <= CLICK_DRAG_TOLERANCE) openBattle(b.id);
               }}
             >
+              {/* Invisible hit target: the ring and bars alone are too thin to click, and a
+                  click through the ring's hole would select the army underneath. */}
+              <mesh position={[0, 1.75, 0]}>
+                <sphereGeometry args={[0.55, 12, 8]} />
+                <meshBasicMaterial visible={false} />
+              </mesh>
               <mesh position={[0, 1.5, 0]} rotation={[Math.PI / 2, 0, 0]}>
                 <torusGeometry args={[0.35, 0.07, 8, 24]} />
                 <meshBasicMaterial color="#f87171" toneMapped={false} />

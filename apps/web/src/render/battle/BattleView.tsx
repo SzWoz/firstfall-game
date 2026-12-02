@@ -13,13 +13,14 @@ import type {
   UnitTypeId,
 } from '@firstfall/sim/types';
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Color, Object3D, type InstancedMesh } from 'three';
+import { Color, Object3D, type Group, type InstancedMesh } from 'three';
 import { plannedBattle } from '../../store/battle';
 import { useGameStore } from '../../store/gameStore';
 import { CLICK_DRAG_TOLERANCE } from '../input';
 import { TextSprite } from '../TextSprite';
 import {
   TICKS_PER_SECOND,
+  TURRET_HOVER,
   cellHeight,
   cellPosition,
   playbackBattle,
@@ -144,6 +145,40 @@ function Obstacle({ kind, pos }: { kind: BattleObstacleId; pos: [number, number,
       );
     }
   }
+}
+
+/**
+ * A turret trait: a gun platform hovering over its patch center (units stand on the cell below),
+ * slowly turning.
+ */
+function Turret({ pos }: { pos: [number, number, number] }) {
+  const ref = useRef<Group>(null);
+  useFrame((_, dt) => {
+    if (ref.current) ref.current.rotation.y += dt * 0.6;
+  });
+  const [x, y, z] = pos;
+  return (
+    <group position={[x, y + TURRET_HOVER, z]} raycast={() => null}>
+      <mesh raycast={() => null}>
+        <cylinderGeometry args={[0.45, 0.3, 0.25, 8]} />
+        <meshStandardMaterial color="#475569" flatShading />
+      </mesh>
+      <mesh position={[0, -0.2, 0]} rotation={[Math.PI / 2, 0, 0]} raycast={() => null}>
+        <torusGeometry args={[0.5, 0.04, 6, 24]} />
+        <meshBasicMaterial color="#fb923c" toneMapped={false} />
+      </mesh>
+      <group ref={ref}>
+        <mesh position={[0, 0.25, 0]} raycast={() => null}>
+          <sphereGeometry args={[0.28, 10, 8, 0, Math.PI * 2, 0, Math.PI / 2]} />
+          <meshStandardMaterial color="#64748b" flatShading />
+        </mesh>
+        <mesh position={[0, 0.32, 0.4]} rotation={[Math.PI / 2, 0, 0]} raycast={() => null}>
+          <cylinderGeometry args={[0.06, 0.06, 0.6, 6]} />
+          <meshStandardMaterial color="#1e293b" />
+        </mesh>
+      </group>
+    </group>
+  );
 }
 
 function Figure({
@@ -383,11 +418,11 @@ function Tracers({ tracers }: { tracers: ReturnType<typeof samplePlayback>['trac
         <Line
           key={i}
           points={[
-            [t.from[0], t.from[1] + 0.7, t.from[2]],
+            [t.from[0], t.from[1] + (t.turret ? TURRET_HOVER : 0.7), t.from[2]],
             [t.to[0], t.to[1] + 0.6, t.to[2]],
           ]}
-          color={t.melee ? '#f472b6' : t.hit ? '#fde047' : '#94a3b8'}
-          lineWidth={t.hit ? 3 : 1.5}
+          color={t.turret ? '#fb923c' : t.melee ? '#f472b6' : t.hit ? '#fde047' : '#94a3b8'}
+          lineWidth={t.turret ? 4 : t.hit ? 3 : 1.5}
         />
       ))}
     </>
@@ -472,6 +507,9 @@ export function BattleView() {
       <FieldMesh battle={shown} onCell={clickCell} />
       {obstacles.map((o) => (
         <Obstacle key={o.id} kind={o.kind} pos={o.pos} />
+      ))}
+      {(shown.field.traits ?? []).map((t) => (
+        <Turret key={t.id} pos={cellPosition(shown.field, t.cell)} />
       ))}
       {sample ? (
         <PlaybackLayer battle={shown} figures={sample.figures} sample={sample} />
