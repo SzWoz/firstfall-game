@@ -2,16 +2,17 @@
  * Player actions as typed commands. applyCommand never mutates its input; on failure it returns
  * the original state together with a human-readable error.
  */
+import { BUILDINGS } from './data/buildings';
 import { DISTRICTS } from './data/districts';
 import { UNITS } from './data/units';
 import { resolveNestAttack, resolveUnitAttack } from './combat';
+import { canAffordFrom, payFrom } from './economy';
 import { allocId, cloneState, pushLog } from './draft';
 import { isCell, type CellId } from './grid';
 import { reachableTiles } from './movement';
 import {
-  addResources,
-  canAfford,
   cityForBuild,
+  districtSlots,
   getCity,
   getMap,
   isInBuildRange,
@@ -23,10 +24,11 @@ import {
   playerUnitCount,
   unitAt,
 } from './queries';
-import type { City, DistrictId, GameState, Tile, UnitTypeId } from './types';
+import type { BuildingId, City, DistrictId, GameState, Tile, UnitTypeId } from './types';
 
 export type Command =
   | { type: 'buildDistrict'; planetId: string; at: CellId; district: DistrictId }
+  | { type: 'buildBuilding'; planetId: string; at: CellId; slot: number; building: BuildingId }
   | { type: 'trainUnit'; cityId: string; unit: UnitTypeId }
   | { type: 'moveUnit'; unitId: string; to: CellId }
   | { type: 'attack'; unitId: string; target: CellId };
@@ -53,8 +55,9 @@ export function buildDistrictError(
   if (!isInBuildRange(state, cmd.planetId, cmd.at)) return 'Tile must border your territory.';
   const occupant = unitAt(state, cmd.planetId, cmd.at);
   if (occupant && occupant.owner !== 'player') return 'Hostile creatures occupy this tile.';
-  if (!cityForBuild(state, cmd.planetId)) return 'No city on this planet.';
-  if (!canAfford(state.resources, { materials: def.cost }))
+  const city = cityForBuild(state, cmd.planetId);
+  if (!city) return 'No city on this planet.';
+  if (!canAffordFrom(state, city.id, { materials: def.cost }))
     return `Not enough materials (${def.cost} needed).`;
   return undefined;
 }
@@ -66,9 +69,45 @@ const buildDistrict: Handler<Extract<Command, { type: 'buildDistrict' }>> = (dra
   const tile = getMap(draft, cmd.planetId)?.tiles[cmd.at] as Tile;
   const city = cityForBuild(draft, cmd.planetId) as City;
 
-  draft.resources = addResources(draft.resources, { materials: def.cost }, -1);
+  payFrom(draft, city.id, { materials: def.cost });
   tile.district = cmd.district;
   tile.ownerCityId = city.id;
+  tile.buildings = districtSlots(tile);
+  pushLog(draft, `${def.name} built.`);
+  return undefined;
+};
+
+/** Read-only validation for building in a district slot; returns an error message or undefined. */
+export function buildBuildingError(
+  state: GameState,
+  cmd: Omit<Extract<Command, { type: 'buildBuilding' }>, 'type'>,
+): string | undefined {
+  const def = BUILDINGS[cmd.building];
+  if (!def) return 'Unknown building type.';
+  const map = getMap(state, cmd.planetId);
+  if (!map) return 'This planet has no surface map.';
+  const tile = isCell(gridOf(map), cmd.at) ? map.tiles[cmd.at] : undefined;
+  if (!tile) return 'Tile is off the map.';
+  if (!tile.district || !tile.ownerCityId) return 'Buildings need one of your districts.';
+  if (def.district !== tile.district)
+    return `${def.name} belongs in a ${DISTRICTS[def.district].name} district.`;
+  const slots = districtSlots(tile);
+  if (!Number.isInteger(cmd.slot) || cmd.slot < 0 || cmd.slot >= slots.length)
+    return 'No such building slot.';
+  if (slots[cmd.slot]) return 'This slot is already built.';
+  if (!canAffordFrom(state, tile.ownerCityId, def.cost)) return 'Not enough resources.';
+  return undefined;
+}
+
+const buildBuilding: Handler<Extract<Command, { type: 'buildBuilding' }>> = (draft, cmd) => {
+  const error = buildBuildingError(draft, cmd);
+  if (error) return error;
+  const def = BUILDINGS[cmd.building];
+  const tile = getMap(draft, cmd.planetId)?.tiles[cmd.at] as Tile;
+  payFrom(draft, tile.ownerCityId as string, def.cost);
+  const slots = districtSlots(tile);
+  slots[cmd.slot] = cmd.building;
+  tile.buildings = slots;
   pushLog(draft, `${def.name} built.`);
   return undefined;
 };
@@ -110,11 +149,11 @@ const trainUnit: Handler<Extract<Command, { type: 'trainUnit' }>> = (draft, cmd)
   if (!hasProducer) return `Requires a district that trains ${def.name}s.`;
   if (playerUnitCount(draft) >= playerUnitCap(draft))
     return 'Unit limit reached. Build more Habitats.';
-  if (!canAfford(draft.resources, def.cost)) return 'Not enough resources.';
+  if (!canAffordFrom(draft, city.id, def.cost)) return 'Not enough resources.';
   const spawn = findSpawnTile(draft, city.id, city.planetId, cmd.unit);
   if (!spawn) return 'No free tile to deploy the unit.';
 
-  draft.resources = addResources(draft.resources, def.cost, -1);
+  payFrom(draft, city.id, def.cost);
   const id = allocId(draft, 'unit');
   draft.units[id] = {
     id,
@@ -125,6 +164,7 @@ const trainUnit: Handler<Extract<Command, { type: 'trainUnit' }>> = (draft, cmd)
     hp: def.maxHp,
     movesLeft: 0,
     hasAttacked: true,
+    homeCityId: city.id,
   };
   pushLog(draft, `${def.name} trained in ${city.name}.`);
   return undefined;
@@ -168,6 +208,9 @@ export function applyCommand(state: GameState, cmd: Command): CommandResult {
   switch (cmd.type) {
     case 'buildDistrict':
       error = buildDistrict(draft, cmd);
+      break;
+    case 'buildBuilding':
+      error = buildBuilding(draft, cmd);
       break;
     case 'trainUnit':
       error = trainUnit(draft, cmd);

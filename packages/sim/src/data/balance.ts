@@ -9,8 +9,9 @@ export const BALANCE = {
   nestCount: 3,
   minNestDistanceFromCity: 7,
   minNestSpacing: 5,
-  startingResources: { food: 20, materials: 40, energy: 10 } satisfies Resources,
-  cityCenterIncome: { food: 2, materials: 2, energy: 1 } satisfies Resources,
+  /** Stock of the first city. */
+  startingResources: { food: 20, materials: 40, energy: 10, ore: 0, alloys: 0 } satisfies Resources,
+  cityCenterIncome: { food: 2, materials: 2, energy: 1 } satisfies Partial<Resources>,
   baseUnitCap: 2,
   nestMaxHp: 15,
   nestDefense: 4,
@@ -21,7 +22,7 @@ export const BALANCE = {
   faunaLeash: 5,
   /** Damage formula scale; see sim/combat.ts. */
   damageScale: 1.5,
-  /** Resources stolen when fauna raids a city center. */
-  raidLoss: { food: 4, materials: 4, energy: 0 } satisfies Resources,
+  /** Resources stolen from the raided city's own stock when fauna raids its center. */
+  raidLoss: { food: 4, materials: 4, ore: 2, alloys: 2 } satisfies Partial<Resources>,
   logLimit: 40,
 } as const;

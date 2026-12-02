@@ -1,5 +1,5 @@
 import { del, get, set } from 'idb-keyval';
-import { CURRENT_SAVE_VERSION } from '@firstfall/sim/newGame';
+import { migrateSave } from '@firstfall/sim/newGame';
 import type { GameState } from '@firstfall/sim/types';
 
 const AUTOSAVE_KEY = 'firstfall:autosave';
@@ -13,12 +13,13 @@ export async function loadGame(): Promise<GameState | null> {
   const raw = await get<string>(AUTOSAVE_KEY);
   if (typeof raw !== 'string') return null;
   try {
-    const parsed = JSON.parse(raw) as Partial<GameState>;
-    if (parsed.version !== CURRENT_SAVE_VERSION) {
-      console.warn(`Ignoring save with unsupported version ${String(parsed.version)}`);
-      return null;
+    const parsed: unknown = JSON.parse(raw);
+    const state = migrateSave(parsed);
+    if (!state) {
+      const version = (parsed as { version?: unknown } | null)?.version;
+      console.warn(`Ignoring save with unsupported version ${String(version)}`);
     }
-    return parsed as GameState;
+    return state;
   } catch (err) {
     console.warn('Corrupt save ignored', err);
     return null;

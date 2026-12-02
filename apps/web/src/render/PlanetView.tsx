@@ -12,6 +12,7 @@ import {
 } from 'react';
 import { Vector3, type DirectionalLight, type PerspectiveCamera } from 'three';
 import { DISTRICTS } from '@firstfall/sim/data/districts';
+import { RESOURCE_IDS } from '@firstfall/sim/data/resources';
 import { buildDistrictError } from '@firstfall/sim/commands';
 import { cellCenter, getGrid, type CellId } from '@firstfall/sim/grid';
 import { reachableTiles } from '@firstfall/sim/movement';
@@ -84,9 +85,9 @@ function cachedSurface(map: PlanetMap, signature: string): PlanetSurface {
 
 /** Short "+5 food, +1 energy" label for a district yield preview. */
 function yieldLabel(y: Partial<Resources>): string {
-  const parts = (['food', 'materials', 'energy'] as const)
-    .filter((k) => (y[k] ?? 0) !== 0)
-    .map((k) => `${(y[k] ?? 0) > 0 ? '+' : ''}${y[k]} ${k}`);
+  const parts = RESOURCE_IDS.filter((k) => (y[k] ?? 0) !== 0).map(
+    (k) => `${(y[k] ?? 0) > 0 ? '+' : ''}${y[k]} ${k}`,
+  );
   return parts.length ? parts.join(', ') : 'no income';
 }
 
@@ -140,6 +141,9 @@ function HoverRing({
  * Sun position in camera space per unit of planet radius: from the upper left at a low angle, so
  * relief casts shading.
  */
+/** Camera-to-focus distance in the district view, in cell spacings (the hex fills the view). */
+const DISTRICT_ZOOM = 2.6;
+
 const SUN_OFFSET = new Vector3(-70, 45, 15).divideScalar(BASE_PLANET_RADIUS);
 
 /**
@@ -147,7 +151,7 @@ const SUN_OFFSET = new Vector3(-70, 45, 15).divideScalar(BASE_PLANET_RADIUS);
  * the cursor, right drag turns and tilts around the focus, the wheel zooms. Starts centered on
  * the focus cell (the city), north up.
  */
-function CameraRig({ focus }: { focus: CellId | undefined }) {
+function CameraRig({ focus, cellSpacing }: { focus: CellId | undefined; cellSpacing: number }) {
   const camera = useThree((s) => s.camera) as PerspectiveCamera;
   const dom = useThree((s) => s.gl.domElement);
   const controller = useMemo(() => new GlobeCameraController(camera, dom), [camera, dom]);
@@ -164,6 +168,23 @@ function CameraRig({ focus }: { focus: CellId | undefined }) {
     const [x, y, z] = focus !== undefined ? cellCenter(getGrid(frequency), focus) : [0, 0, 1];
     controller.reset(new Vector3(x, y, z), R);
   }, [controller, focus, frequency, R]);
+
+  // Opening a district flies in close to its hex; leaving it zooms back out to where we were.
+  const districtAt = useGameStore((s) => s.districtView?.at);
+  const savedDistance = useRef<number | null>(null);
+  useEffect(() => {
+    if (frequency === undefined) return;
+    if (districtAt === undefined) {
+      if (savedDistance.current !== null) {
+        controller.flyTo(controller.focusDirection(), savedDistance.current);
+        savedDistance.current = null;
+      }
+      return;
+    }
+    savedDistance.current ??= controller.zoomTarget;
+    const [x, y, z] = cellCenter(getGrid(frequency), districtAt);
+    controller.flyTo(new Vector3(x, y, z), cellSpacing * DISTRICT_ZOOM);
+  }, [controller, districtAt, frequency, cellSpacing]);
 
   useFrame(({ camera }, dt) => {
     controller.update(dt);
@@ -185,6 +206,7 @@ export function PlanetView() {
   const planetId = useGameStore((s) => s.activePlanetId);
   const selection = useGameStore((s) => s.selection);
   const buildMode = useGameStore((s) => s.buildMode);
+  const districtView = useGameStore((s) => s.districtView);
   const clickTile = useGameStore((s) => s.clickTile);
   // Hover lives in HoverRing, so moving the pointer re-renders only that ring.
   const hoverSink = useRef<(cell: CellId | null) => void>(() => {});
@@ -252,7 +274,7 @@ export function PlanetView() {
       <Stars radius={400} depth={80} count={6000} factor={6} saturation={0.2} fade speed={0.3} />
       <ambientLight intensity={0.08} />
       <hemisphereLight args={['#bcd4ff', '#2a2118', 0.25]} />
-      <CameraRig focus={focusCity?.pos} />
+      <CameraRig focus={focusCity?.pos} cellSpacing={surface.cellSpacing} />
 
       <Suspense fallback={null}>
         <Globe surface={surface} onCellClick={clickTile} onCellHover={onCellHover} />
@@ -260,7 +282,7 @@ export function PlanetView() {
         <Forests surface={surface} map={map} cities={planetCities} />
         <Features surface={surface} map={map} cities={planetCities} />
       </Suspense>
-      <Structures surface={surface} map={map} cities={planetCities} />
+      <Structures surface={surface} map={map} cities={planetCities} districtView={districtView} />
 
       <CellOverlay surface={surface} cells={territory} color="#f8fafc" opacity={0.13} />
       <CellOverlay surface={surface} cells={moveTargets} color="#3b82f6" opacity={0.45} order={1} />

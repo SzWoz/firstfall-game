@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useGameStore } from '../store/gameStore';
 import { DistrictPicker } from './DistrictPicker';
+import { DistrictView } from './DistrictView';
 import { LogPanel } from './LogPanel';
 import { SelectionPanel } from './SelectionPanel';
 import { TopBar } from './TopBar';
@@ -30,17 +31,21 @@ function MilestoneBanner() {
 
 export function HUD() {
   const view = useGameStore((s) => s.view);
+  const inDistrict = useGameStore((s) => s.districtView !== null);
   return (
     <div className="hud">
       <TopBar />
       <MessageToast />
       <MilestoneBanner />
-      {view === 'planet' && (
-        <>
-          <SelectionPanel />
-          <DistrictPicker />
-        </>
-      )}
+      {view === 'planet' &&
+        (inDistrict ? (
+          <DistrictView />
+        ) : (
+          <>
+            <SelectionPanel />
+            <DistrictPicker />
+          </>
+        ))}
       {view === 'system' && (
         <div className="hint system-hint">Click your colony planet to return to the surface.</div>
       )}

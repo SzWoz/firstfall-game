@@ -15,6 +15,8 @@ import {
   neighbors,
   setTerrain,
   tileAt,
+  setStock,
+  stockOf,
 } from './testing';
 
 function build(state: GameState, at: CellId, district: DistrictId) {
@@ -48,7 +50,7 @@ describe('applyCommand', () => {
       setTerrain(s, at, 'hills');
       const r = build(s, at, 'mine');
       expect(r.ok).toBe(true);
-      expect(r.state.resources.materials).toBe(100 - DISTRICTS.mine.cost);
+      expect(stockOf(r.state).materials).toBe(100 - DISTRICTS.mine.cost);
       expect(tileAt(r.state, at).district).toBe('mine');
       expect(tileAt(r.state, at).ownerCityId).toBe(TEST_CITY);
       const after = getTerritory(r.state, TEST_PLANET);
@@ -74,7 +76,7 @@ describe('applyCommand', () => {
 
     it('rejects when materials are insufficient', () => {
       const s = makeTestState();
-      s.resources.materials = DISTRICTS.barracks.cost - 1;
+      stockOf(s).materials = DISTRICTS.barracks.cost - 1;
       expect(build(s, neighbors(s, cityPos(s))[0] as CellId, 'barracks').ok).toBe(false);
     });
   });
@@ -96,15 +98,15 @@ describe('applyCommand', () => {
       expect(units).toHaveLength(1);
       expect(units[0]?.pos).toEqual(at);
       expect(units[0]?.movesLeft).toBe(0);
-      expect(r.state.resources.materials).toBe(
-        s1.resources.materials - (UNITS.marine.cost.materials ?? 0),
+      expect(stockOf(r.state).materials).toBe(
+        stockOf(s1).materials - (UNITS.marine.cost.materials ?? 0),
       );
-      expect(r.state.resources.energy).toBe(s1.resources.energy - (UNITS.marine.cost.energy ?? 0));
+      expect(stockOf(r.state).energy).toBe(stockOf(s1).energy - (UNITS.marine.cost.energy ?? 0));
     });
 
     it('respects the unit cap', () => {
       let s = makeTestState();
-      s.resources = { food: 999, materials: 999, energy: 999 };
+      setStock(s, { food: 999, materials: 999, energy: 999 });
       s = build(s, neighbors(s, cityPos(s))[0] as CellId, 'barracks').state;
       for (let i = 0; i < 2; i++) {
         const r = applyCommand(s, { type: 'trainUnit', cityId: TEST_CITY, unit: 'marine' });

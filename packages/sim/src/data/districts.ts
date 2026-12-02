@@ -29,6 +29,8 @@ export interface DistrictDef {
   unitCap: number;
   /** Unit types this district allows the city to train. */
   enablesUnits: UnitTypeId[];
+  /** Building slots inside the district (see data/buildings.ts). */
+  slots: number;
 }
 
 export const DISTRICTS: Record<DistrictId, DistrictDef> = {
@@ -45,6 +47,7 @@ export const DISTRICTS: Record<DistrictId, DistrictDef> = {
     allowedTerrain: ['plains', 'forest', 'sand', 'hills'],
     unitCap: 2,
     enablesUnits: [],
+    slots: 3,
   },
   farm: {
     id: 'farm',
@@ -56,6 +59,7 @@ export const DISTRICTS: Record<DistrictId, DistrictDef> = {
     allowedTerrain: ['plains', 'forest'],
     unitCap: 0,
     enablesUnits: [],
+    slots: 3,
   },
   mine: {
     id: 'mine',
@@ -67,6 +71,7 @@ export const DISTRICTS: Record<DistrictId, DistrictDef> = {
     allowedTerrain: ['hills', 'mountains'],
     unitCap: 0,
     enablesUnits: [],
+    slots: 3,
   },
   barracks: {
     id: 'barracks',
@@ -78,6 +83,7 @@ export const DISTRICTS: Record<DistrictId, DistrictDef> = {
     allowedTerrain: ['plains', 'sand'],
     unitCap: 0,
     enablesUnits: ['marine'],
+    slots: 3,
   },
 };
 

@@ -21,6 +21,8 @@ const WHEEL_ZOOM = 0.0015;
 const PINCH_ZOOM = 0.01;
 /** Exponential approach rate of the zoom towards its target (1/s). Never overshoots. */
 const ZOOM_RATE = 14;
+/** Duration of a `flyTo` move (seconds). */
+const FLIGHT_TIME = 0.7;
 /** Decay rate of the pan inertia after releasing a drag (1/s). */
 const INERTIA_DECAY = 10;
 /** Largest rig rotation per frame while panning (radians), a guard against grazing hits. */
@@ -93,6 +95,8 @@ export class GlobeCameraController {
    * zoom then never forces a layout.
    */
   private rect: DOMRect | null = null;
+  /** A scripted move of the focus (`flyTo`); any user input cancels it. */
+  private flight: { from: Quaternion; to: Quaternion; t: number } | null = null;
 
   constructor(
     private readonly camera: PerspectiveCamera,
@@ -115,6 +119,32 @@ export class GlobeCameraController {
     this.clampDistance();
     this.distance = this.targetDistance;
     this.applyPose();
+  }
+
+  /**
+   * Smoothly move the focus to a direction (unit vector from the planet center), keeping the
+   * heading and tilt, and zoom to `distance` (camera-to-focus, clamped) when given.
+   */
+  flyTo(focus: Vector3, distance?: number): void {
+    const up = this.tmpV.copy(Z_AXIS).applyQuaternion(this.frame);
+    const turn = new Quaternion().setFromUnitVectors(up, focus.clone().normalize());
+    this.flight = { from: this.frame.clone(), to: turn.multiply(this.frame).normalize(), t: 0 };
+    this.velocity.set(0, 0, 0);
+    this.zoomAnchor = null;
+    if (distance !== undefined) {
+      this.targetDistance = distance;
+      this.clampDistance();
+    }
+  }
+
+  /** Current focus direction (unit vector from the planet center). */
+  focusDirection(): Vector3 {
+    return new Vector3().copy(Z_AXIS).applyQuaternion(this.frame);
+  }
+
+  /** The distance the zoom is heading for (camera to focus, world units). */
+  get zoomTarget(): number {
+    return this.targetDistance;
   }
 
   /** Attach the input listeners; returns the detach function. */
@@ -149,6 +179,13 @@ export class GlobeCameraController {
     if (Math.abs(this.targetDistance - this.distance) < 1e-4 * this.distance)
       this.distance = this.targetDistance;
     const zooming = this.distance !== before;
+    const flight = this.flight;
+    if (flight) {
+      flight.t = Math.min(1, flight.t + dt / FLIGHT_TIME);
+      const k = flight.t * flight.t * (3 - 2 * flight.t);
+      this.frame.slerpQuaternions(flight.from, flight.to, k).normalize();
+      if (flight.t >= 1) this.flight = null;
+    }
     this.applyPose();
 
     const drag = this.drag;
@@ -300,6 +337,7 @@ export class GlobeCameraController {
 
   private readonly onPointerDown = (e: PointerEvent) => {
     if (this.drag || (e.button !== 0 && e.button !== 2)) return;
+    this.flight = null;
     this.rect = this.dom.getBoundingClientRect();
     this.velocity.set(0, 0, 0);
     this.zoomAnchor = null;
@@ -355,6 +393,7 @@ export class GlobeCameraController {
 
   private readonly onWheel = (e: WheelEvent) => {
     e.preventDefault();
+    this.flight = null;
     this.rect = this.dom.getBoundingClientRect();
     const px = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1);
     const k = e.ctrlKey ? PINCH_ZOOM : WHEEL_ZOOM;

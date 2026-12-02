@@ -1,12 +1,12 @@
 import { UNITS } from './data/units';
 import { cloneState, pushLog } from './draft';
 import { runFaunaTurn, spawnFauna } from './fauna';
-import { addResources, computeIncome } from './queries';
+import { runProduction } from './economy';
 import type { GameState } from './types';
 
 /**
  * Pure end-of-turn transition:
- * 1. collect income (districts, city centers, minus unit upkeep)
+ * 1. production per logistic network (economy.ts): output, processing, unit upkeep
  * 2. fauna act (move/attack/raid)
  * 3. nests spawn fauna
  * 4. player units refresh movement and attacks
@@ -15,13 +15,12 @@ import type { GameState } from './types';
 export function endTurn(state: GameState): GameState {
   const draft = cloneState(state);
 
-  draft.resources = addResources(draft.resources, computeIncome(draft));
-  if (draft.resources.food < 0) {
-    draft.resources.food = 0;
-    pushLog(draft, 'Food shortage! Stores are empty.');
+  for (const { network, turn } of runProduction(draft)) {
+    if (turn.shortfall.food > 0) {
+      const names = network.map((id) => draft.cities.find((c) => c.id === id)?.name ?? id);
+      pushLog(draft, `Food shortage in ${names.join(', ')}! Stores are empty.`);
+    }
   }
-  draft.resources.materials = Math.max(0, draft.resources.materials);
-  draft.resources.energy = Math.max(0, draft.resources.energy);
 
   runFaunaTurn(draft);
   spawnFauna(draft);

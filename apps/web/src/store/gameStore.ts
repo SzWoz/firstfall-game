@@ -1,5 +1,5 @@
 import type { GameSummary } from '@firstfall/protocol';
-import { applyAction, replay, type GameAction } from '@firstfall/sim/actions';
+import { SIM_VERSION, applyAction, replay, type GameAction } from '@firstfall/sim/actions';
 import type { Command } from '@firstfall/sim/commands';
 import type { CellId } from '@firstfall/sim/grid';
 import { reachableTiles } from '@firstfall/sim/movement';
@@ -11,6 +11,9 @@ import { ApiRequestError, api, type SessionUser } from '../api/client';
 import { loadGame, saveGame } from './persistence';
 
 export type View = 'menu' | 'system' | 'planet';
+
+/** The district the player has zoomed into to manage its building slots. */
+export type DistrictView = { at: CellId; slot: number | null } | null;
 
 export type Selection = { kind: 'tile'; at: CellId } | { kind: 'unit'; unitId: string } | null;
 
@@ -42,6 +45,7 @@ interface GameStore {
   activePlanetId: string | null;
   selection: Selection;
   buildMode: DistrictId | null;
+  districtView: DistrictView;
   message: { text: string; kind: 'error' | 'info' } | null;
   syncStatus: SyncStatus;
 
@@ -72,6 +76,9 @@ interface GameStore {
   openSystem: () => void;
   backToMenu: () => void;
   setBuildMode: (d: DistrictId | null) => void;
+  openDistrict: (at: CellId) => void;
+  selectSlot: (slot: number | null) => void;
+  closeDistrict: () => void;
   clickTile: (at: CellId) => void;
   clearSelection: () => void;
   showMessage: (text: string, kind?: 'error' | 'info') => void;
@@ -100,6 +107,7 @@ export const useGameStore = create<GameStore>((set, get) => {
       activePlanetId: game.startPlanetId,
       selection: null,
       buildMode: null,
+      districtView: null,
       message: null,
       syncStatus: session.mode === 'remote' ? 'saved' : 'idle',
     });
@@ -190,6 +198,7 @@ export const useGameStore = create<GameStore>((set, get) => {
     activePlanetId: null,
     selection: null,
     buildMode: null,
+    districtView: null,
     message: null,
     syncStatus: 'idle',
     user: null,
@@ -274,6 +283,13 @@ export const useGameStore = create<GameStore>((set, get) => {
     openRemoteGame: async (id) => {
       try {
         const detail = await api.getGame(id);
+        if (detail.game.simVersion !== SIM_VERSION) {
+          // Its state is in an older shape and the server won't take actions for it anymore.
+          get().showMessage(
+            `"${detail.game.name}" was created with rules v${detail.game.simVersion} and can't be continued (current: v${SIM_VERSION}).`,
+          );
+          return;
+        }
         enterGame(detail.state, {
           mode: 'remote',
           gameId: id,
@@ -347,16 +363,40 @@ export const useGameStore = create<GameStore>((set, get) => {
         get().showMessage(`${planet?.name ?? 'This planet'} is beyond reach for now.`, 'info');
         return;
       }
-      set({ view: 'planet', activePlanetId: planetId, selection: null, buildMode: null });
+      set({
+        view: 'planet',
+        activePlanetId: planetId,
+        selection: null,
+        buildMode: null,
+        districtView: null,
+      });
     },
 
-    openSystem: () => set({ view: 'system', selection: null, buildMode: null }),
+    openSystem: () => set({ view: 'system', selection: null, buildMode: null, districtView: null }),
     backToMenu: () => {
-      set({ view: 'menu', selection: null, buildMode: null });
+      set({ view: 'menu', selection: null, buildMode: null, districtView: null });
       if (get().authStatus === 'signedIn') void get().refreshGames();
     },
 
-    setBuildMode: (d) => set({ buildMode: d, selection: d ? null : get().selection }),
+    setBuildMode: (d) =>
+      set({
+        buildMode: d,
+        selection: d ? null : get().selection,
+        districtView: d ? null : get().districtView,
+      }),
+
+    openDistrict: (at) =>
+      set({
+        districtView: { at, slot: null },
+        selection: { kind: 'tile', at },
+        buildMode: null,
+        message: null,
+      }),
+    selectSlot: (slot) => {
+      const dv = get().districtView;
+      if (dv) set({ districtView: { ...dv, slot } });
+    },
+    closeDistrict: () => set({ districtView: null }),
 
     /**
      * Context-sensitive tile click:
@@ -364,8 +404,13 @@ export const useGameStore = create<GameStore>((set, get) => {
      * otherwise select the unit or tile under the cursor.
      */
     clickTile: (at) => {
-      const { game, activePlanetId, buildMode, selection, dispatch } = get();
+      const { game, activePlanetId, buildMode, selection, districtView, dispatch } = get();
       if (!game || !activePlanetId) return;
+      if (districtView) {
+        // Inside a district, clicking it again keeps the view; clicking elsewhere leaves it.
+        if (districtView.at === at) return;
+        set({ districtView: null });
+      }
       if (buildMode) {
         if (
           dispatch({ type: 'buildDistrict', planetId: activePlanetId, at, district: buildMode })
@@ -397,7 +442,11 @@ export const useGameStore = create<GameStore>((set, get) => {
       });
     },
 
-    clearSelection: () => set({ selection: null, buildMode: null }),
+    /** Esc / click on empty space: leave the district view first, then drop the selection. */
+    clearSelection: () => {
+      if (get().districtView) set({ districtView: null });
+      else set({ selection: null, buildMode: null });
+    },
     showMessage: (text, kind = 'error') => set({ message: { text, kind } }),
     clearMessage: () => set({ message: null }),
   };

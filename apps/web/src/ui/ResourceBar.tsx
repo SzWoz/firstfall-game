@@ -1,31 +1,48 @@
-import { computeIncome, formatYear } from '@firstfall/sim/queries';
+import { RESOURCE_IDS, RESOURCES } from '@firstfall/sim/data/resources';
+import { networkForecast, networkOf, networkStock } from '@firstfall/sim/economy';
+import { cityForBuild, formatYear } from '@firstfall/sim/queries';
 import type { ResourceType } from '@firstfall/sim/types';
 import { useGameStore } from '../store/gameStore';
 
-const LABELS: Record<ResourceType, { name: string; className: string }> = {
-  food: { name: 'Food', className: 'res-food' },
-  materials: { name: 'Materials', className: 'res-materials' },
-  energy: { name: 'Energy', className: 'res-energy' },
+const CLASS: Record<ResourceType, string> = {
+  food: 'res-food',
+  materials: 'res-materials',
+  energy: 'res-energy',
+  ore: 'res-ore',
+  alloys: 'res-alloys',
 };
 
 function signed(n: number): string {
   return n >= 0 ? `+${n}` : `${n}`;
 }
 
+/**
+ * Stock and forecast of the logistic network of the city on the planet in view (the start
+ * planet's city in the system view).
+ */
 export function ResourceBar() {
   const game = useGameStore((s) => s.game);
+  const planetId = useGameStore((s) => s.activePlanetId);
   if (!game) return null;
-  const income = computeIncome(game);
+  const city = cityForBuild(game, planetId ?? game.startPlanetId) ?? game.cities[0];
+  if (!city) return <span className="year">{formatYear(game.turn)}</span>;
+  const stock = networkStock(game, city.id);
+  const income = networkForecast(game, city.id).net;
+  const names = networkOf(game, city.id)
+    .map((id) => game.cities.find((c) => c.id === id)?.name ?? id)
+    .join(', ');
   return (
-    <div className="resource-bar">
+    <div className="resource-bar" title={`Stock of the network: ${names}`}>
       <span className="year">{formatYear(game.turn)}</span>
-      {(Object.keys(LABELS) as ResourceType[]).map((r) => (
+      {RESOURCE_IDS.map((r) => (
         <span
           key={r}
-          className={`res ${LABELS[r].className}`}
-          title={`${LABELS[r].name}: income per turn`}
+          className={`res ${CLASS[r]}`}
+          title={`${RESOURCES[r].name} in ${names}: stock (change per turn)`}
         >
-          {LABELS[r].name} <b>{game.resources[r]}</b>{' '}
+          <span className="res-name">{RESOURCES[r].name}</span>
+          <span className="res-short">{RESOURCES[r].name.slice(0, 3).toUpperCase()}</span>{' '}
+          <b>{stock[r]}</b>{' '}
           <span className={income[r] < 0 ? 'neg' : 'pos'}>({signed(income[r])})</span>
         </span>
       ))}

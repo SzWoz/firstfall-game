@@ -1,6 +1,7 @@
 import { DISTRICT_IDS, DISTRICTS } from '@firstfall/sim/data/districts';
 import { TERRAIN } from '@firstfall/sim/data/terrain';
-import { getMap } from '@firstfall/sim/queries';
+import { networkStock } from '@firstfall/sim/economy';
+import { cityForBuild, getMap } from '@firstfall/sim/queries';
 import { districtYield } from '@firstfall/sim/tileStats';
 import { useGameStore } from '../store/gameStore';
 import { resourcesText, statYieldText } from './yieldText';
@@ -8,9 +9,10 @@ import { resourcesText, statYieldText } from './yieldText';
 export function DistrictPicker() {
   const buildMode = useGameStore((s) => s.buildMode);
   const setBuildMode = useGameStore((s) => s.setBuildMode);
-  const materials = useGameStore((s) => s.game?.resources.materials ?? 0);
   const game = useGameStore((s) => s.game);
   const planetId = useGameStore((s) => s.activePlanetId);
+  const city = game && planetId ? cityForBuild(game, planetId) : undefined;
+  const materials = game && city ? networkStock(game, city.id).materials : 0;
   const selection = useGameStore((s) => s.selection);
   // Before build mode: yields for the selected undeveloped tile. In build mode the globe labels
   // the hovered target instead (HoverRing in render/PlanetView.tsx).

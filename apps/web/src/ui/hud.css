@@ -75,8 +75,30 @@ input {
 }
 .resource-bar {
   display: flex;
-  gap: 18px;
+  gap: 14px;
   align-items: center;
+}
+.res-short {
+  display: none;
+  font-size: 11px;
+  font-weight: 700;
+  color: #94a3b8;
+}
+/* Narrow windows: short resource names; the actions wrap below if they still don't fit. */
+@media (max-width: 1000px) {
+  .top-bar {
+    flex-wrap: wrap;
+  }
+  .resource-bar {
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .res-name {
+    display: none;
+  }
+  .res-short {
+    display: inline;
+  }
 }
 .year {
   font-weight: 700;
@@ -100,6 +122,12 @@ input {
 }
 .res-energy b {
   color: #7dd3fc;
+}
+.res-ore b {
+  color: #d6b48a;
+}
+.res-alloys b {
+  color: #cbd5e1;
 }
 .top-actions {
   display: flex;
@@ -478,4 +506,98 @@ code {
 }
 .district-btn .district-here.not-allowed {
   color: #64748b;
+}
+
+/* District view: building slots of the district the camera zoomed into. */
+.district-view {
+  position: absolute;
+  top: 64px;
+  right: 12px;
+  width: 280px;
+  max-height: calc(100vh - 80px);
+  overflow-y: auto;
+  padding: 12px;
+  background: rgba(15, 23, 42, 0.92);
+  border: 1px solid #1e293b;
+  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.district-view-title {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.slot-map {
+  align-self: center;
+}
+.slot-map-outline {
+  fill: rgba(30, 41, 59, 0.5);
+  stroke: #334155;
+  stroke-width: 2;
+}
+.slot {
+  cursor: pointer;
+}
+.slot-hex {
+  stroke: #475569;
+  stroke-width: 2;
+}
+.slot-hex.empty {
+  fill: rgba(148, 163, 184, 0.12);
+  stroke-dasharray: 5 4;
+}
+.slot:hover .slot-hex {
+  stroke: #cbd5e1;
+}
+.slot-hex.selected {
+  stroke: #facc15;
+  stroke-width: 3;
+  stroke-dasharray: none;
+}
+.slot-label {
+  text-anchor: middle;
+  dominant-baseline: central;
+  font-size: 13px;
+  fill: #94a3b8;
+  pointer-events: none;
+}
+.slot-label.built {
+  fill: #0f172a;
+  font-weight: 700;
+  font-size: 10px;
+}
+.building-card {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  text-align: left;
+  font-size: 12px;
+}
+div.building-card {
+  padding: 6px 8px;
+  background: rgba(30, 41, 59, 0.6);
+  border-radius: 6px;
+}
+.building-card-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.building-card-head .district-cost {
+  margin-left: auto;
+  color: #fdba74;
+}
+
+.slot-hex.idle {
+  stroke: #f87171;
+  stroke-dasharray: 3 3;
+}
+.idle-text {
+  color: #fca5a5;
+}
+.working-text {
+  color: #86efac;
 }
