@@ -3,7 +3,8 @@
  * the original state together with a human-readable error.
  */
 import { BUILDINGS } from './data/buildings';
-import { DISTRICTS } from './data/districts';
+import { DISTRICTS, maxDistrictLevel } from './data/districts';
+import { UPGRADES } from './data/upgrades';
 import { UNITS } from './data/units';
 import { resolveNestAttack, resolveUnitAttack } from './combat';
 import { canAffordFrom, payFrom } from './economy';
@@ -12,7 +13,9 @@ import { isCell, type CellId } from './grid';
 import { reachableTiles } from './movement';
 import {
   cityForBuild,
+  districtLevel,
   districtSlots,
+  districtUpgrades,
   getCity,
   getMap,
   isInBuildRange,
@@ -24,11 +27,13 @@ import {
   playerUnitCount,
   unitAt,
 } from './queries';
-import type { BuildingId, City, DistrictId, GameState, Tile, UnitTypeId } from './types';
+import type { BuildingId, City, DistrictId, GameState, Tile, UnitTypeId, UpgradeId } from './types';
 
 export type Command =
   | { type: 'buildDistrict'; planetId: string; at: CellId; district: DistrictId }
   | { type: 'buildBuilding'; planetId: string; at: CellId; slot: number; building: BuildingId }
+  | { type: 'upgradeDistrict'; planetId: string; at: CellId }
+  | { type: 'buildUpgrade'; planetId: string; at: CellId; slot: number; upgrade: UpgradeId }
   | { type: 'trainUnit'; cityId: string; unit: UnitTypeId }
   | { type: 'moveUnit'; unitId: string; to: CellId }
   | { type: 'attack'; unitId: string; target: CellId };
@@ -108,6 +113,77 @@ const buildBuilding: Handler<Extract<Command, { type: 'buildBuilding' }>> = (dra
   const slots = districtSlots(tile);
   slots[cmd.slot] = cmd.building;
   tile.buildings = slots;
+  pushLog(draft, `${def.name} built.`);
+  return undefined;
+};
+
+/** One of your districts at `at`, or an error message. */
+function ownDistrict(state: GameState, planetId: string, at: CellId): Tile | string {
+  const map = getMap(state, planetId);
+  if (!map) return 'This planet has no surface map.';
+  const tile = isCell(gridOf(map), at) ? map.tiles[at] : undefined;
+  if (!tile) return 'Tile is off the map.';
+  if (!tile.district || !tile.ownerCityId) return 'This needs one of your districts.';
+  return tile;
+}
+
+/** Read-only validation for raising a district's level; returns an error message or undefined. */
+export function upgradeDistrictError(
+  state: GameState,
+  cmd: Omit<Extract<Command, { type: 'upgradeDistrict' }>, 'type'>,
+): string | undefined {
+  const tile = ownDistrict(state, cmd.planetId, cmd.at);
+  if (typeof tile === 'string') return tile;
+  const def = DISTRICTS[tile.district as DistrictId];
+  const level = districtLevel(tile);
+  if (level >= maxDistrictLevel(def)) return 'The district is at its highest level.';
+  const cost = def.levelCosts[level - 1] ?? {};
+  if (!canAffordFrom(state, tile.ownerCityId as string, cost)) return 'Not enough resources.';
+  return undefined;
+}
+
+const upgradeDistrict: Handler<Extract<Command, { type: 'upgradeDistrict' }>> = (draft, cmd) => {
+  const error = upgradeDistrictError(draft, cmd);
+  if (error) return error;
+  const tile = getMap(draft, cmd.planetId)?.tiles[cmd.at] as Tile;
+  const def = DISTRICTS[tile.district as DistrictId];
+  const level = districtLevel(tile);
+  payFrom(draft, tile.ownerCityId as string, def.levelCosts[level - 1] ?? {});
+  tile.level = level + 1;
+  tile.upgrades = districtUpgrades(tile);
+  pushLog(draft, `${def.name} raised to level ${level + 1}.`);
+  return undefined;
+};
+
+/** Read-only validation for building in an upgrade slot; returns an error message or undefined. */
+export function buildUpgradeError(
+  state: GameState,
+  cmd: Omit<Extract<Command, { type: 'buildUpgrade' }>, 'type'>,
+): string | undefined {
+  const def = UPGRADES[cmd.upgrade];
+  if (!def) return 'Unknown upgrade.';
+  const tile = ownDistrict(state, cmd.planetId, cmd.at);
+  if (typeof tile === 'string') return tile;
+  if (!def.districts.includes(tile.district as DistrictId))
+    return `${def.name} cannot be built in a ${DISTRICTS[tile.district as DistrictId].name} district.`;
+  const slots = districtUpgrades(tile);
+  if (!Number.isInteger(cmd.slot) || cmd.slot < 0 || cmd.slot >= slots.length)
+    return 'No such upgrade slot. Raise the district level first.';
+  if (slots[cmd.slot]) return 'This upgrade slot is already used.';
+  if (slots.includes(cmd.upgrade)) return `${def.name} is already built here.`;
+  if (!canAffordFrom(state, tile.ownerCityId as string, def.cost)) return 'Not enough resources.';
+  return undefined;
+}
+
+const buildUpgrade: Handler<Extract<Command, { type: 'buildUpgrade' }>> = (draft, cmd) => {
+  const error = buildUpgradeError(draft, cmd);
+  if (error) return error;
+  const def = UPGRADES[cmd.upgrade];
+  const tile = getMap(draft, cmd.planetId)?.tiles[cmd.at] as Tile;
+  payFrom(draft, tile.ownerCityId as string, def.cost);
+  const slots = districtUpgrades(tile);
+  slots[cmd.slot] = cmd.upgrade;
+  tile.upgrades = slots;
   pushLog(draft, `${def.name} built.`);
   return undefined;
 };
@@ -211,6 +287,12 @@ export function applyCommand(state: GameState, cmd: Command): CommandResult {
       break;
     case 'buildBuilding':
       error = buildBuilding(draft, cmd);
+      break;
+    case 'upgradeDistrict':
+      error = upgradeDistrict(draft, cmd);
+      break;
+    case 'buildUpgrade':
+      error = buildUpgrade(draft, cmd);
       break;
     case 'trainUnit':
       error = trainUnit(draft, cmd);

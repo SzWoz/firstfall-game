@@ -10,9 +10,17 @@ import { BALANCE } from './data/balance';
 import { BUILDINGS } from './data/buildings';
 import { RESOURCE_IDS, emptyResources } from './data/resources';
 import { UNITS } from './data/units';
-import { addResources, canAfford, districtSlots, getMap, ownedTiles } from './queries';
+import { UPGRADES } from './data/upgrades';
+import {
+  addResources,
+  canAfford,
+  districtSlots,
+  districtUpgrades,
+  getMap,
+  ownedTiles,
+} from './queries';
 import { districtYield } from './tileStats';
-import type { BuildingId, City, GameState, Resources, Unit } from './types';
+import type { BuildingId, City, GameState, Resources, Tile, Unit } from './types';
 import type { CellId } from './grid';
 
 /**
@@ -112,11 +120,40 @@ function isEmpty(r: Partial<Resources>): boolean {
   return RESOURCE_IDS.every((k) => !r[k]);
 }
 
+/** Summed boost percentages of a district's upgrades, per resource. */
+export function districtBoost(tile: Tile): Partial<Resources> {
+  const out: Partial<Resources> = {};
+  for (const u of districtUpgrades(tile)) {
+    if (!u) continue;
+    for (const k of RESOURCE_IDS) {
+      const pct = UPGRADES[u].boost[k] ?? 0;
+      if (pct) out[k] = (out[k] ?? 0) + pct;
+    }
+  }
+  return out;
+}
+
+/** `amount` raised by `boost` percent per resource (positive amounts only, rounded half up). */
+export function applyBoost(
+  amount: Partial<Resources>,
+  boost: Partial<Resources>,
+): Partial<Resources> {
+  const out: Partial<Resources> = {};
+  for (const k of RESOURCE_IDS) {
+    const v = amount[k] ?? 0;
+    if (!v) continue;
+    const pct = boost[k] ?? 0;
+    out[k] = v > 0 && pct ? Math.floor((v * (100 + pct) + 50) / 100) : v;
+  }
+  return out;
+}
+
 /**
  * One turn of production for a network, on `cities` (mutated: pass draft cities or copies):
- * 1. city centers, districts and buildings without inputs produce;
+ * 1. city centers, districts and buildings without inputs produce (a district's yield and those
+ *    buildings' output summed, then raised by its upgrades' boost);
  * 2. processing buildings run in order (city, cell, slot) if the network has their inputs, so a
- *    smelter can use ore mined this turn;
+ *    smelter can use ore mined this turn (output raised by the district's boost);
  * 3. player units homed in the network eat.
  */
 function produce(state: GameState, cities: readonly City[]): NetworkTurn {
@@ -127,7 +164,13 @@ function produce(state: GameState, cities: readonly City[]): NetworkTurn {
     city.stock = addResources(city.stock, r);
     for (const k of RESOURCE_IDS) net[k] += r[k] ?? 0;
   };
-  const processors: { city: City; cell: CellId; slot: number; building: BuildingId }[] = [];
+  const processors: {
+    city: City;
+    cell: CellId;
+    slot: number;
+    building: BuildingId;
+    boost: Partial<Resources>;
+  }[] = [];
 
   for (const city of cities) {
     deposit(city, BALANCE.cityCenterIncome);
@@ -135,13 +178,15 @@ function produce(state: GameState, cities: readonly City[]): NetworkTurn {
     if (!map) continue;
     for (const t of ownedTiles(map, city.id)) {
       if (!t.district) continue;
-      deposit(city, districtYield(map, t.cell, t.district));
+      const boost = districtBoost(t);
+      let own = addResources(emptyResources(), districtYield(map, t.cell, t.district));
       districtSlots(t).forEach((b, slot) => {
         if (!b) return;
         const def = BUILDINGS[b];
-        if (isEmpty(def.input)) deposit(city, def.output);
-        else processors.push({ city, cell: t.cell, slot, building: b });
+        if (isEmpty(def.input)) own = addResources(own, def.output);
+        else processors.push({ city, cell: t.cell, slot, building: b, boost });
       });
+      deposit(city, applyBoost(own, boost));
     }
   }
 
@@ -151,7 +196,7 @@ function produce(state: GameState, cities: readonly City[]): NetworkTurn {
     if (canAfford(have, def.input)) {
       withdraw(cities, job.city, def.input);
       for (const k of RESOURCE_IDS) net[k] -= def.input[k] ?? 0;
-      deposit(job.city, def.output);
+      deposit(job.city, applyBoost(def.output, job.boost));
     } else {
       const missing: Partial<Resources> = {};
       for (const k of RESOURCE_IDS) {

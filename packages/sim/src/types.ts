@@ -33,6 +33,9 @@ export type BuildingId =
   | 'oreExtractor'
   | 'smelter'
   | 'drillYard';
+/** A district upgrade standing in one of its upgrade slots (see data/upgrades.ts). */
+export type UpgradeId =
+  'perimeterWall' | 'defenseTurret' | 'fusionCell' | 'cropDrones' | 'autoHaulers' | 'holoTraining';
 /**
  * Something sitting on a tile on top of its terrain (an ore vein, a vent...). Generated with the
  * map; adds to the tile's stats (see data/features.ts and tileStats.ts).
@@ -75,6 +78,13 @@ export interface Tile {
    * slot is empty. Read it through `districtSlots` (queries.ts).
    */
   buildings?: (BuildingId | null)[];
+  /** District level, 1 when missing. Read it through `districtLevel` (queries.ts). */
+  level?: number;
+  /**
+   * Upgrades in the district's upgrade slots (one slot per level above 1, null = empty).
+   * Missing means every slot is empty. Read it through `districtUpgrades` (queries.ts).
+   */
+  upgrades?: (UpgradeId | null)[];
   /** Present only while terrain === 'alienNest'. */
   nest?: NestState;
 }

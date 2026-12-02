@@ -34,10 +34,14 @@ import {
 } from './planet/surface';
 import { Features } from './Features';
 import { Forests } from './Forests';
+import { modelWarmupMaterials } from './models/kit';
 import { ShaderWarmup } from './ShaderWarmup';
 import { Structures } from './Structures';
 import { TextSprite } from './TextSprite';
 import { UnitMesh } from './UnitMesh';
+
+/** Model materials, warmed up with the planet view's lights. */
+const MODEL_WARMUP = modelWarmupMaterials();
 
 /** Cheap hash of the river polylines (paths, widths and water levels). */
 function riversHash(map: PlanetMap): string {
@@ -268,7 +272,7 @@ export function PlanetView() {
   return (
     <>
       <AdaptiveResolution />
-      <ShaderWarmup view="planet" />
+      <ShaderWarmup view="planet" extra={MODEL_WARMUP} />
       <DefaultCamera makeDefault position={[0, 0, 42]} fov={45} near={0.1} far={2000} />
       <color attach="background" args={['#02040a']} />
       <Stars radius={400} depth={80} count={6000} factor={6} saturation={0.2} fade speed={0.3} />

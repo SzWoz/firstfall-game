@@ -16,7 +16,7 @@ export type GameAction = Command | EndTurnAction;
  * makes the same seed + actions produce a different state, so stored action logs from older
  * versions are not replayed against new rules by accident.
  */
-export const SIM_VERSION = 9;
+export const SIM_VERSION = 10;
 
 export function applyAction(state: GameState, action: GameAction): CommandResult {
   if (action.type === 'endTurn') return { ok: true, state: endTurn(state) };

@@ -118,8 +118,9 @@ In dev builds, the web store is exposed as `window.__firstfall` (`getState()`, `
     rock / snow / micro relief in `render/planet/terrainMaterial.ts`). The ground uses CC0 Poly
     Haven photo textures (`apps/web/public/textures/terrain/`, credits in `CREDITS.md`), grouped
     into at most 8 texture sets in `render/terrain/looks.ts`; each terrain maps to one set
-    (`TERRAIN_SET`, so a new terrain id won't compile until you pick its set). Units, districts and UI
-    stay simple basic geometry. Visual-only code may use `Math.sin`, GLSL noise etc.; it must
+    (`TERRAIN_SET`, so a new terrain id won't compile until you pick its set). Districts and their
+    buildings are detailed, animated procedural models (see "Models" below); units and UI stay
+    simple basic geometry. Visual-only code may use `Math.sin`, GLSL noise etc.; it must
     never feed back into the sim.
 
 ## Packages in detail
@@ -167,6 +168,10 @@ apps/web/src/
   render/          R3F scenes: SystemView, PlanetView, Structures, UnitMesh, TextSprite,
                    Forests (instanced trees), Features (instanced feature markers);
                    planet/scatter.ts holds their shared placement helpers
+  render/models/   procedural models: kit.ts (ModelBuilder, layers, materials, light/particle
+                   shaders), Model.tsx (draws a ModelSpec, ModelClock), palette.ts (faction
+                   colors -> tones), districts.ts (district plates by level), buildings.ts (one
+                   model per building and tier), upgrades.ts (upgrade models in the plate gaps)
   render/planet/   globe: surface.ts (height/color field from tiles), rivers.ts (river courses
                    splined from map.rivers; carves beds and valleys into the surface), geometry.ts
                    (globe, ocean, river ribbons, grid lines, cell overlays, anchors),
@@ -175,7 +180,7 @@ apps/web/src/
   render/terrain/  looks.ts (ground texture sets and variants), textureArrays.ts (packs the photos
                    into two texture arrays for the triplanar splat)
   ui/              MainMenu (auth, game list, guest), TopBar/ResourceBar, SelectionPanel, DistrictPicker,
-                   DistrictView (zoomed-in district: building slots), LogPanel, HUD
+                   DistrictView (zoomed-in district: building and upgrade slots, level), LogPanel, HUD
 ```
 
 ## API
@@ -229,6 +234,19 @@ Every error body has the `ApiError` shape `{ error, code, failedAt?, seq? }`.
   one of your districts. The district keeps its own income and stat bonus; buildings add to it. In the client, "Build" in the selection panel opens the district view:
   the camera flies into the hex (`GlobeCameraController.flyTo`) and `DistrictView` shows the
   slots; Esc / Back leaves it.
+- District levels and upgrades (`sim/data/upgrades.ts`): a district starts at level 1
+  (`Tile.level`, missing = 1, read it with `districtLevel`) and can be raised up to
+  `maxDistrictLevel(def)` (= `levelCosts.length + 1`, 3 now) by `upgradeDistrict { planetId, at }`,
+  paying `DistrictDef.levelCosts[level - 1]`. Every level above 1 adds one upgrade slot
+  (`Tile.upgrades`, read it with `districtUpgrades`); `buildUpgrade { planetId, at, slot, upgrade }`
+  fills one with an `UpgradeDef` of that district type (no duplicates per district). Upgrades are
+  either `structure` (`defense`: added to units' defense on the tile via `tileDefenseBonus`;
+  `turretAttack`: fires at the weakest fauna (lowest hp, then id) on or next to the tile each
+  turn, `runTurrets`; `unitCap`) or `boost` (`boost`: percent per resource on the tile's own
+  output, district yield plus buildings, rounded half up by `applyBoost`). Current upgrades:
+  perimeter wall (+2 defense), defense turret (attack 6) for every district; fusion cell
+  (habitat, +25% energy), crop drones (farm, +25% food), auto haulers (mine, +25% materials and
+  ore), holo training (barracks, +1 unit cap).
 - Territory = every tile the city owns (center and districts) plus their neighbors. A district can
   be built on any undeveloped tile inside the territory or directly next to it. It costs materials
   and must stand on allowed terrain.
@@ -286,7 +304,7 @@ Every error body has the `ApiError` shape `{ error, code, failedAt?, seq? }`.
 - Fauna: each nest spawns a Crawler every `nestSpawnInterval` turns, up to `maxFaunaPerNest` alive.
   A Crawler hunts player units within `sight`, otherwise raids a city within sight (steals
   resources), otherwise wanders, leashed to its nest.
-- `endTurn` order: production per network → fauna act → nests spawn → player units refresh → `turn++`.
+- `endTurn` order: production per network → fauna act → turrets fire → nests spawn → player units refresh → `turn++`.
   The year is shown as `FF+<turn>`.
 
 ## How to add a new district type
@@ -300,8 +318,79 @@ Every error body has the `ApiError` shape `{ error, code, failedAt?, seq? }`.
 4. If it needs new behavior, add it as a rule in `sim` (e.g. a query in `queries.ts` or a step in
    `turn.ts`), driven by a field on `DistrictDef`. Never check `district === 'x'` in render or UI
    code, except for purely visual choices such as `structureHeight` in `render/layout.ts`.
-5. Add or extend tests in `packages/sim/src/*.test.ts`. Bump `SIM_VERSION`, because existing logs
+5. Give it its level 1 ground color in `DISTRICT_GROUND` in
+   `apps/web/src/render/models/districts.ts` (a `Record<DistrictId, …>`, so it won't compile
+   without one); the plates by level are shared, following "Models" below. Give it
+   `levelCosts` and list it in the `districts` of the upgrades that fit it (plus its own boost
+   upgrade if it produces something).
+6. Add or extend tests in `packages/sim/src/*.test.ts`. Bump `SIM_VERSION`, because existing logs
    may replay differently.
+
+## Models (districts, buildings and every future structure)
+
+Every district plate and building has a detailed, animated model built **in code** from
+primitives with `ModelBuilder` (`render/models/kit.ts`). Any new district, building or other
+structure gets its model the same way, at the same level of detail:
+
+- **Far future:** the game is set centuries ahead, so finished structures look futuristic:
+  faceted and octagonal hulls, glass domes and bands, glowing trim and energy rings, hovering
+  and spinning parts, holograms, drones. Nothing should look like a present-day building.
+- **Tiers by district level** (`ModelCtx.tier` = district level): level 1 is a poor, makeshift
+  outpost (bare levelled ground, worn prefab containers, tarps, crates, rust, scavenged parts,
+  no trim lights), level 2 the finished futuristic version, level 3 adds extras (a second
+  tower, holograms, drones, light rings). A plate at level 1 has the slot pads and nothing else.
+  Every building model branches on `tier`.
+- **Colors come from the palette** (`render/models/palette.ts`): a `ModelPalette` (primary,
+  secondary, accent, glow) is turned into `Tones` (`hull`, `frame`, `accent`, `glow`, `worn`,
+  …) and every model paints with those, so a faction's colors change every model at once.
+  Structures passes one palette (`PALETTE` in `Structures.tsx`, later the faction's). Only
+  colors that mean something stay fixed (plants, molten metal, water, red warning beacons, the
+  building's / district's / upgrade's own `color` as a small marker). Cache keys include
+  `paletteKey`.
+- **Upgrades are visible:** every upgrade has a model in `UPGRADE_MODELS`
+  (`render/models/upgrades.ts`), drawn in plate coordinates in its gap (`gapAngles(slots)[i]`
+  for upgrade slot i) or around the rim. Structure upgrades show the structure (wall ring,
+  turret); boosts show the machines doing the work (drones, haulers, a fusion core).
+
+- **No downloaded model files** (glTF, OBJ, textures) for structures. Everything is primitives
+  (`box`, `cyl`, `cone`, `sphere`, `dome`, `torus`, `disc`, `quad`, `rock`, `strut`, `beam`,
+  `windows`, or `add` for any three.js geometry), painted with vertex colors.
+- **Layers, not materials:** put each primitive in a layer: `body` (painted surfaces), `metal`
+  (machinery, pipes, panels, water), `glass` (translucent glazing), `lights` (self-lit) or `beams`
+  (additive light cones). A layer is merged into one geometry and drawn with one shared material,
+  so a model costs a handful of draw calls however detailed it is. Never create per-model
+  materials or textures; extend the kit if a new kind of surface is needed.
+- **Detail:** model the thing as it would really be built: structure (frames, legs, braces,
+  ribs, roofs, parapets), equipment (tanks, pipes, fans, cabinets, ladders, antennas), surface
+  detail (window grids, trim bands, hazard stripes, panel grids) and ground dressing (pads,
+  paths, fences, rocks, plants). Use the building's `color` from `BUILDINGS` as its accent, so
+  it reads at a glance from the globe view. Fix shapes that only look right from above: the
+  camera tilts down to the horizon.
+- **It must live:** every model has at least one animation, chosen from what the thing does:
+  - lights (`lights` layer with a `Blink`): lit windows (`windows`, mostly steady, a few
+    flickering), red `blink` beacons on anything tall, `pulse` for status LEDs, furnaces,
+    grow lights, chasing `phase`s for light rings; `beam` cones under lamps and floodlights;
+  - particles (`emit`): `smoke` from chimneys and exhausts, `steam` from vents and cooling,
+    `dust` at digging and dumping points, `sparks` at molten metal, `mist` at sprinklers;
+  - moving parts (`part` with `spin` / `swing` / `bob`): fans, rotors, flywheels, dishes,
+    searchlights, tracking panels, flags, drills, vehicles on a loop. Parts nest (a drone
+    bobbing while it circles).
+    All animation runs on the shared `MODEL_TIME` clock (GPU for lights and particles, one
+    transform per part on the CPU); each instance gets a seed so copies never move in sync.
+- **Fit the slot:** a building stands on y = 0 at its slot center with its front towards +z
+  (Structures turns it to face the district center) and stays within 0.24 model units of the
+  slot center. A district plate keeps the center (units stand there, r < 0.17), the slot pads
+  and the paths between them clear, and places its dressing in the gaps between slots
+  (`gapAngles`), so it works for any slot count. Upgrades use the gaps, so plate dressing
+  stays low and out of their way.
+- **Cheap:** models are built once per type, level and palette and cached (`buildingModel(id,
+level, palette)`, `districtModel(id, slots, level, palette)`, `upgradeModel(id, angle,
+palette)`) and
+  shared by all instances; never rebuild geometry per frame or per render. Keep particle
+  counts small (tens per emitter).
+- Visual only: models never read or change game rules (they may read static data such as a
+  building's color). Check new models up close in the district view and from the normal globe
+  view before finishing.
 
 ## How to add a tile stat rule or a feature
 
@@ -320,9 +409,21 @@ Every error body has the `ApiError` shape `{ error, code, failedAt?, seq? }`.
 2. Add a `BuildingDef` to `BUILDINGS` in `packages/sim/src/data/buildings.ts` (district, cost,
    input, output, unitCap, color, description). The protocol schema reads ids from `BUILDING_IDS`; the
    district view lists it via `buildingsFor(district)`.
-3. Give it a look in `BUILDING_LOOK` in `apps/web/src/render/Structures.tsx` (a
-   `Record<BuildingId, …>`, so it won't compile without one).
+3. Give it a model in `BUILDING_MODELS` in `apps/web/src/render/models/buildings.ts` (a
+   `Record<BuildingId, …>`, so it won't compile without one), following "Models" below: a
+   makeshift tier 1 branch, a futuristic finished branch and tier 3 extras, palette colors.
 4. Add tests and bump `SIM_VERSION`.
+
+## How to add a district upgrade
+
+1. Add its id to `UpgradeId` in `packages/sim/src/types.ts`.
+2. Add an `UpgradeDef` to `UPGRADES` in `packages/sim/src/data/upgrades.ts` (kind, districts,
+   cost, boost / defense / turretAttack / unitCap, color, description). The protocol schema
+   reads ids from `UPGRADE_IDS`; the district view lists it via `upgradesFor(district)`. A new
+   kind of effect is a rule in `sim` driven by a field on `UpgradeDef`.
+3. Give it a model in `UPGRADE_MODELS` in `apps/web/src/render/models/upgrades.ts` (a
+   `Record<UpgradeId, …>`), following "Models" above.
+4. Add tests (`upgrades.test.ts`) and bump `SIM_VERSION`.
 
 ## How to add a new unit type
 

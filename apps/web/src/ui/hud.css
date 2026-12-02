@@ -601,3 +601,23 @@ div.building-card {
 .working-text {
   color: #86efac;
 }
+
+/* District levels and upgrade slots. */
+.upgrade-slots {
+  display: flex;
+  gap: 6px;
+}
+.upgrade-slot {
+  flex: 1;
+  padding: 6px 4px;
+  font-size: 11px;
+  border: 1px dashed #475569;
+  background: rgba(148, 163, 184, 0.1);
+}
+.upgrade-slot.built {
+  border-style: solid;
+  font-weight: 700;
+}
+.upgrade-slot.selected {
+  outline: 2px solid #facc15;
+}
