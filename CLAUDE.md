@@ -196,6 +196,15 @@ apps/web/src/
                    colors -> tones), districts.ts (district plates by level), buildings.ts (one
                    model per building and tier; stand-ins for the newer ones), upgrades.ts
                    (models of the former upgrades: walls, turrets, boosts around the plate)
+  render/city/     one merged model per city over its 7 cells: layout.ts (seeded lots on a
+                   lattice in the center cell's tangent frame, spokes and outer streets, plazas
+                   on the 7 cell centers kept clear for units, all set on the rendered ground),
+                   filler.ts (filler blocks, one archetype set per class 1 Landfall .. 5
+                   Metropolis), landmarks.ts (the colony lander and one model per city building,
+                   tiers by city level), cityModel.ts (streets, sunk foundations, landmarks in
+                   build order on their preferred ring, filler share and class growing with the
+                   level, skybridges, air traffic, drones, shield dome; cached per city cell,
+                   level, buildings and palette)
   render/units/    unit squads: rig.ts (RigBuilder: figures as bones, skinned and merged per
                    layer), animations.ts (AnimationId, Pose, clips), marine.ts / crawler.ts (model
                    + clip set), unitModels.ts (UNIT_MODELS, rig cache, squad scales), squad.ts

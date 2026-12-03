@@ -101,9 +101,9 @@ export function cityCells(cities: readonly City[]): Set<CellId> {
   return new Set(cities.map((c) => c.pos));
 }
 
-/** True if a building (city center or district) stands on the tile. */
+/** True if a building (any of a city's 7 cells, or a district) stands on the tile. */
 export function hasBuilding(tile: Tile, cities: ReadonlySet<CellId>): boolean {
-  return tile.district !== undefined || cities.has(tile.cell);
+  return tile.district !== undefined || tile.ownerCityId !== undefined || cities.has(tile.cell);
 }
 
 /**

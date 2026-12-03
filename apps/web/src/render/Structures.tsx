@@ -1,7 +1,7 @@
 import { BALANCE } from '@firstfall/sim/data/balance';
-import { cityCells, cityLevel, districtBuildings, districtLevel } from '@firstfall/sim/queries';
+import { districtBuildings, districtLevel } from '@firstfall/sim/queries';
 import { Quaternion, Vector3 } from 'three';
-import type { BuildingId, City, PlanetMap, Tile } from '@firstfall/sim/types';
+import type { City, PlanetMap, Tile } from '@firstfall/sim/types';
 import { cellAnchor } from './planet/geometry';
 import { modelScale, slotOffset } from './planet/placement';
 import { hash01 } from './planet/scatter';
@@ -11,6 +11,7 @@ import { gapAngles } from './models/kit';
 import { DEFAULT_PALETTE, type ModelPalette } from './models/palette';
 import { isUpgradeModel, upgradeModel } from './models/upgrades';
 import { Model, ModelClock } from './models/Model';
+import { cityModel } from './city/cityModel';
 import type { PlanetSurface } from './planet/surface';
 
 const noRaycast = () => null;
@@ -76,7 +77,7 @@ function DistrictBody({ tile, yaw }: { tile: Tile; yaw: number }) {
   );
 }
 
-/** City centers, districts and alien nests standing on the globe. Clicks fall through. */
+/** Cities, districts and alien nests standing on the globe. Clicks fall through. */
 interface Props {
   surface: PlanetSurface;
   /** Current map (districts and nests change during play; the surface only on terrain edits). */
@@ -84,61 +85,25 @@ interface Props {
   cities: City[];
 }
 
-/**
- * Interim city look until the lot-based city model (docs/city-rework.md): the center keeps its
- * marker; each city building stands on one of the 6 surrounding city cells, in build order.
- */
-function cityBuildingsAt(
-  map: PlanetMap,
-  cities: City[],
-): Map<number, { b: BuildingId; tier: number }> {
-  const out = new Map<number, { b: BuildingId; tier: number }>();
-  for (const c of cities) {
-    const ring = cityCells(map, c).slice(1);
-    const tier = Math.min(3, cityLevel(c));
-    c.buildings.forEach((b, i) => {
-      const cell = ring[i % ring.length];
-      if (cell !== undefined && !out.has(cell)) out.set(cell, { b, tier });
-    });
-  }
-  return out;
-}
-
 export function Structures({ surface, map, cities }: Props) {
   const scale = modelScale(surface.cellSpacing);
-  const cityBuildings = cityBuildingsAt(map, cities);
   return (
     <group>
       <ModelClock />
+      {cities.map((c) => {
+        // One merged model over the city's 7 cells, in its center cell's frame.
+        const { position, quaternion } = cellAnchor(surface, c.pos);
+        return (
+          <group key={c.id} position={position} quaternion={quaternion} scale={scale}>
+            <Model spec={cityModel(surface, map, c, PALETTE)} seed={hash01(c.pos, 0, 53)} />
+          </group>
+        );
+      })}
       {map.tiles.map((t) => {
-        const isCity = cities.some((c) => c.pos === t.cell);
-        const cityBuilding = cityBuildings.get(t.cell);
-        if (!isCity && !t.district && !t.nest && !cityBuilding) return null;
+        if (!t.district && !t.nest) return null;
         const { position, quaternion } = cellAnchor(surface, t.cell);
         let body: React.ReactNode = null;
-        if (cityBuilding) {
-          body = (
-            <group scale={2.2}>
-              <Model
-                spec={buildingModel(cityBuilding.b, cityBuilding.tier, PALETTE)}
-                seed={hash01(t.cell, 3, 71)}
-              />
-            </group>
-          );
-        } else if (isCity) {
-          body = (
-            <>
-              <mesh position={[0, 0.5, 0]} raycast={noRaycast}>
-                <cylinderGeometry args={[0.5, 0.65, 1, 6]} />
-                <meshStandardMaterial color="#f1f5f9" flatShading />
-              </mesh>
-              <mesh position={[0, 1.15, 0]} raycast={noRaycast}>
-                <coneGeometry args={[0.3, 0.4, 6]} />
-                <meshStandardMaterial color="#38bdf8" emissive="#0ea5e9" emissiveIntensity={0.6} />
-              </mesh>
-            </>
-          );
-        } else if (t.district) {
+        if (t.district) {
           body = <DistrictBody tile={t} yaw={northYaw(position, quaternion)} />;
         } else if (t.nest) {
           const s = 0.35 + 0.35 * (t.nest.hp / BALANCE.nestMaxHp);

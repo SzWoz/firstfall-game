@@ -9,12 +9,16 @@ export function modelScale(cellSpacing: number): number {
 }
 
 /** Height of the structure standing on a tile (in model units), so units can stand on top. */
-export function structureHeight(tile: Tile | undefined, isCityCenter: boolean): number {
+export function structureHeight(tile: Tile | undefined): number {
   if (!tile) return 0;
-  if (isCityCenter) return 1.35;
   if (tile.district) return DISTRICT_PLATE_HEIGHT;
+  // City cells: units stand on the plaza paving (city/cityModel.ts).
+  if (tile.ownerCityId !== undefined) return CITY_PLAZA_HEIGHT;
   return 0;
 }
+
+/** Top of a city plaza above the ground (model units). */
+export const CITY_PLAZA_HEIGHT = 0.013;
 
 /** A district is a base plate; its buildings stand on it at the slot positions. */
 export const DISTRICT_PLATE_HEIGHT = 0.08;

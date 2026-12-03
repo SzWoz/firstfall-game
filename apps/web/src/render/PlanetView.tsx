@@ -435,10 +435,7 @@ export function PlanetView() {
             unit={u}
             anchor={cellAnchor(surface, u.pos)}
             scale={scale}
-            baseY={structureHeight(
-              map.tiles[u.pos],
-              game.cities.some((c) => c.pos === u.pos),
-            )}
+            baseY={structureHeight(map.tiles[u.pos])}
             offset={[Math.cos(angle) * r, Math.sin(angle) * r]}
             size={n > 1 ? 0.62 : 1}
             selected={selectedIds.has(u.id)}

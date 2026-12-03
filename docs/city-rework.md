@@ -229,3 +229,24 @@ rejected, no migration):
   city; districts still use the old round plates with up to 3 production buildings on the spots
   and the former upgrades around the rim; city buildings stand as stand-in modules on the 6
   outer city cells. Slices 3 and 4 replace all of it.
+
+## As built (slice 3: city models)
+
+- `apps/web/src/render/city/`: `layout.ts`, `filler.ts`, `landmarks.ts`, `cityModel.ts`; the
+  city center prism and the stand-in modules on the outer cells are gone from `Structures.tsx`.
+- Lots: a jittered lattice (spacing 0.26 model units, about 140 lots on a flat start) inside the
+  city's 7 cells, minus the plazas (0.4 at the center, 0.3 at the neighbors), the 6 spokes and
+  the 6 outer streets, and steep spots. Ranked by distance from the center with noise.
+- Level: the built share of the lots is 28 / 50 / 70 / 88 / 100 %; a lot's class is the city
+  level in the core, falling by up to 2 towards the edge (some lots one lower at random), and
+  its height grows towards the core. Streets reach as far as the built area; squares appear at
+  level 2 (center) and 3 (the others), lit street dashes from 2, lamp posts from 3, air traffic
+  rings from 3 (one more per level), drones from 4, a holo emblem over the center from 3.
+- Landmarks: the colony lander always stands on the lot nearest the center; city buildings
+  follow in build order, each on the free lot closest to its preferred ring (`LANDMARK_RING`),
+  clearing the lots around it. Tiers: 1 at level 1, 2 at levels 2-3, 3 at levels 4-5. A shield
+  pylon also draws a faint lattice dome over the whole city.
+- Every building is upright along the planet's radius at its lot, on a foundation sunk into the
+  ground from the lowest to the highest point under it; streets are draped ribbons with skirts.
+  Units on city cells stand on the plaza height (`CITY_PLAZA_HEIGHT`). Trees and other decor
+  stay off all 7 city cells.
