@@ -13,6 +13,8 @@ import { UNITS } from '@firstfall/sim/data/units';
 import type { BattleResult, BattleState, BattleStep, UnitOrder } from '@firstfall/sim/types';
 import { battleLabel, plannedBattle, roundsLeft } from '../store/battle';
 import { useGameStore } from '../store/gameStore';
+import { Icon } from './icons';
+import { Meter } from './SelectionPanel';
 
 function resultText(r: BattleResult): string {
   const won = r.winner === 'player';
@@ -40,7 +42,7 @@ function sideLine(battle: BattleState, owner: 'player' | 'fauna'): string {
   const field = battle.units.filter((u) => u.owner === owner).length;
   const queued = battle.queues[owner].length;
   const nest = battle.structures.filter((s) => s.owner === owner);
-  return `${field} on field, ${queued} queued${nest.length ? `, nest ${nest[0]?.hp} hp` : ''}`;
+  return `${field} on field · ${queued} queued${nest.length ? ` · nest ${nest[0]?.hp} hp` : ''}`;
 }
 
 export function BattlePanel() {
@@ -54,16 +56,21 @@ export function BattlePanel() {
 
   if (!battle) {
     return (
-      <div className="battle-panel">
-        <div className="panel-title">Battle over</div>
-        <div className="battle-result">
-          {result ? resultText(result) : 'This battle has ended.'}
+      <div className="panel side-panel wide battle-panel gold">
+        <div className="panel-header">
+          <Icon id="swords" />
+          Battle over
         </div>
-        <div className="battle-actions">
-          {playback && <button onClick={() => store().replayBattleRound()}>Replay round</button>}
-          <button className="primary" onClick={() => store().closeBattle()}>
-            Map
-          </button>
+        <div className="panel-body">
+          <div className={`battle-result ${result?.winner === 'player' ? 'won' : 'lost'}`}>
+            {result ? resultText(result) : 'This battle has ended.'}
+          </div>
+          <div className="battle-actions">
+            <button className="primary" onClick={() => store().closeBattle()}>
+              <Icon id="planet" size={16} /> Return to map
+            </button>
+            {playback && <button onClick={() => store().replayBattleRound()}>Replay round</button>}
+          </div>
         </div>
       </div>
     );
@@ -81,105 +88,129 @@ export function BattlePanel() {
   const left = roundsLeft(battle);
 
   return (
-    <div className="battle-panel">
-      <div className="panel-title">
-        Battle · round {battle.round + 1}{' '}
-        <small>
-          {left} of {BALANCE.battleRoundsPerTurn} rounds left this turn
-        </small>
+    <div className="panel side-panel wide battle-panel">
+      <div className="panel-header">
+        <Icon id="swords" />
+        Round {battle.round + 1}
+        <span
+          className="round-pips"
+          title={`${left} of ${BALANCE.battleRoundsPerTurn} rounds left this turn`}
+        >
+          {Array.from({ length: BALANCE.battleRoundsPerTurn }, (_, i) => (
+            <span key={i} className={i < left ? 'on' : ''} />
+          ))}
+        </span>
       </div>
-      <div className="battle-sides">
-        <div className="side player">You: {sideLine(battle, 'player')}</div>
-        <div className="side fauna">Fauna: {sideLine(battle, 'fauna')}</div>
-      </div>
-      <div className="battle-units">
-        {mine.map((u) => {
-          const order = plan?.orders[u.id];
-          const apLeft = plannedBattle(battle, order).units.find((x) => x.id === u.id)?.ap ?? 0;
-          const stance = order?.stance ?? u.stance;
-          return (
-            <div
-              key={u.id}
-              className={`battle-unit ${plan?.selected === u.id ? 'selected' : ''}`}
-              onClick={() => store().selectBattleUnit(u.id)}
-            >
-              <div className="row">
-                <b>{UNITS[u.type].name}</b>
-                <span>
-                  {u.hp}/{UNITS[u.type].maxHp} hp · AP {apLeft}/{u.ap}
-                </span>
-              </div>
-              <div className="stances" onClick={(e) => e.stopPropagation()}>
-                {BATTLE_STANCES.map((s) => (
-                  <button
-                    key={s}
-                    className={s === stance ? 'on' : ''}
-                    onClick={() => store().setBattleStance(u.id, s)}
-                  >
-                    {s}
-                  </button>
-                ))}
-              </div>
-              {order && order.steps.length > 0 && (
-                <div className="steps">
-                  {order.steps.map((_, i) => stepText(battle, u.id, order.steps, i)).join(' → ')}
-                  <button
-                    className="link"
-                    onClick={(e) => (e.stopPropagation(), store().clearBattleOrders(u.id))}
-                  >
-                    clear
-                  </button>
-                </div>
-              )}
-            </div>
-          );
-        })}
-      </div>
-      {abilities.length > 0 && (
-        <div className="battle-abilities">
-          {abilities.map(({ trait, def, readyIn }) => {
-            const planned = Boolean(plan?.abilities[trait.id]);
-            const aiming = plan?.aiming === trait.id;
-            let label = def.name;
-            if (readyIn > 0) label += ` (ready in ${readyIn})`;
-            else if (aiming) label += ': pick a target';
-            else if (planned) label += ' ✓';
+      <div className="panel-body">
+        <div className="battle-sides">
+          <div className="side player">
+            <b>Colony</b>
+            {sideLine(battle, 'player')}
+          </div>
+          <div className="side fauna">
+            <b>Fauna</b>
+            {sideLine(battle, 'fauna')}
+          </div>
+        </div>
+        <div className="battle-units">
+          {mine.map((u) => {
+            const order = plan?.orders[u.id];
+            const apLeft = plannedBattle(battle, order).units.find((x) => x.id === u.id)?.ap ?? 0;
+            const stance = order?.stance ?? u.stance;
             return (
-              <button
-                key={trait.id}
-                className={planned || aiming ? 'on' : ''}
-                disabled={readyIn > 0 && !planned}
-                title={`${def.description} Cooldown ${def.cooldown} rounds.`}
-                onClick={() => store().toggleBattleAbility(trait.id)}
+              <div
+                key={u.id}
+                className={`battle-unit ${plan?.selected === u.id ? 'selected' : ''}`}
+                onClick={() => store().selectBattleUnit(u.id)}
               >
-                {label}
-              </button>
+                <div className="row">
+                  <b>{UNITS[u.type].name}</b>
+                  <span className="hint">
+                    {u.hp}/{UNITS[u.type].maxHp} HP
+                  </span>
+                  <span className="ap-pips" title={`AP ${apLeft}/${u.ap}`}>
+                    {Array.from({ length: u.ap }, (_, i) => (
+                      <span key={i} className={i < apLeft ? 'on' : ''} />
+                    ))}
+                  </span>
+                </div>
+                <Meter value={u.hp} max={UNITS[u.type].maxHp} />
+                <div className="stances" onClick={(e) => e.stopPropagation()}>
+                  {BATTLE_STANCES.map((s) => (
+                    <button
+                      key={s}
+                      className={s === stance ? 'on' : ''}
+                      onClick={() => store().setBattleStance(u.id, s)}
+                    >
+                      {s}
+                    </button>
+                  ))}
+                </div>
+                {order && order.steps.length > 0 && (
+                  <div className="steps">
+                    <span>
+                      {order.steps
+                        .map((_, i) => stepText(battle, u.id, order.steps, i))
+                        .join(' → ')}
+                    </span>
+                    <button
+                      className="link"
+                      onClick={(e) => (e.stopPropagation(), store().clearBattleOrders(u.id))}
+                    >
+                      clear
+                    </button>
+                  </div>
+                )}
+              </div>
             );
           })}
         </div>
-      )}
-      <div className="hint">
-        Select a unit, click a blue cell to move, a red enemy to attack. Drag turns the camera,
-        right drag pans, the wheel zooms.
-      </div>
-      {blocked && <div className="hint warn">{blocked}</div>}
-      <div className="battle-actions">
-        <button
-          className="primary"
-          disabled={Boolean(blocked)}
-          onClick={() => store().submitBattleOrders()}
-        >
-          Execute round
-        </button>
-        <button disabled={left === 0} onClick={() => store().autoResolveBattle()}>
-          Auto-resolve
-        </button>
-        <button onClick={() => store().clearBattleOrders()}>Clear orders</button>
-        <button disabled={!playback} onClick={() => store().replayBattleRound()}>
-          Replay round
-        </button>
-        <button onClick={() => store().retreatBattle()}>Retreat</button>
-        <button onClick={() => store().closeBattle()}>Map</button>
+        {abilities.length > 0 && (
+          <div className="battle-abilities">
+            {abilities.map(({ trait, def, readyIn }) => {
+              const planned = Boolean(plan?.abilities[trait.id]);
+              const aiming = plan?.aiming === trait.id;
+              let label = def.name;
+              if (readyIn > 0) label += ` (ready in ${readyIn})`;
+              else if (aiming) label += ': pick a target';
+              else if (planned) label += ' ✓';
+              return (
+                <button
+                  key={trait.id}
+                  className={planned || aiming ? 'on' : ''}
+                  disabled={readyIn > 0 && !planned}
+                  title={`${def.description} Cooldown ${def.cooldown} rounds.`}
+                  onClick={() => store().toggleBattleAbility(trait.id)}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+        )}
+        <div className="hint">
+          Select a unit, click a blue cell to move, a red enemy to attack. Drag turns the camera,
+          right drag pans, the wheel zooms.
+        </div>
+        {blocked && <div className="hint warn">{blocked}</div>}
+        <div className="battle-actions">
+          <button
+            className="primary"
+            disabled={Boolean(blocked)}
+            onClick={() => store().submitBattleOrders()}
+          >
+            <Icon id="play" size={16} /> Execute round
+          </button>
+          <button disabled={left === 0} onClick={() => store().autoResolveBattle()}>
+            Auto-resolve
+          </button>
+          <button onClick={() => store().clearBattleOrders()}>Clear orders</button>
+          <button disabled={!playback} onClick={() => store().replayBattleRound()}>
+            Replay round
+          </button>
+          <button onClick={() => store().retreatBattle()}>Retreat</button>
+          <button onClick={() => store().closeBattle()}>Map</button>
+        </div>
       </div>
     </div>
   );
@@ -191,14 +222,21 @@ export function BattlesList() {
   const openBattle = useGameStore((s) => s.openBattle);
   if (!battles || battles.length === 0) return null;
   return (
-    <div className="battles-list">
-      <div className="panel-title">Battles</div>
-      {battles.map((b) => (
-        <button key={b.id} onClick={() => openBattle(b.id)}>
-          {battleLabel(b)}
-          {roundsLeft(b) > 0 && <small> · {roundsLeft(b)} rounds left</small>}
-        </button>
-      ))}
+    <div className="panel battles-list">
+      <div className="panel-header">
+        <Icon id="swords" size={16} />
+        Battles
+        <span className="spacer" />
+        <span className="pulse-dot" />
+      </div>
+      <div className="panel-body">
+        {battles.map((b) => (
+          <button key={b.id} onClick={() => openBattle(b.id)}>
+            {battleLabel(b)}
+            {roundsLeft(b) > 0 && <small>{roundsLeft(b)} rounds left</small>}
+          </button>
+        ))}
+      </div>
     </div>
   );
 }
