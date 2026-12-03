@@ -1,249 +1,227 @@
 import { describe, expect, it } from 'vitest';
-import { BUILDINGS, buildingsFor } from './data/buildings';
-import { DISTRICT_IDS, DISTRICTS } from './data/districts';
+import { BUILDING_IDS, BUILDINGS, buildingsFor } from './data/buildings';
+import { DISTRICT_IDS, DISTRICTS, maxDistrictLevel } from './data/districts';
 import { RESOURCE_IDS } from './data/resources';
-import { applyCommand } from './commands';
-import { computeIncome, logisticNetworks, networkForecast, networkStock } from './economy';
+import { markCityCells, newCity } from './city';
+import { runTurrets, unitDefense } from './combat';
+import { cloneState } from './draft';
+import { applyBoost, computeIncome, logisticNetworks, networkForecast } from './economy';
 import type { CellId } from './grid';
 import { migrateSave } from './newGame';
-import { districtSlots, playerUnitCap } from './queries';
+import { districtLevel, playerUnitCap } from './queries';
 import { endTurn } from './turn';
-import type { BuildingId, DistrictId, GameState } from './types';
+import type { GameState } from './types';
 import {
   TEST_CITY,
   TEST_PLANET,
+  addUnit,
+  borderCell,
   cityPos,
   line,
   makeTestState,
   neighbors,
-  setTerrain,
+  placeDistrict,
+  setStock,
   stockOf,
   tileAt,
 } from './testing';
 
-function withDistrict(district: DistrictId, s = makeTestState()) {
-  const at = neighbors(s, cityPos(s))[0] as CellId;
-  if (district === 'mine') setTerrain(s, at, 'hills');
-  const r = applyCommand(s, { type: 'buildDistrict', planetId: TEST_PLANET, at, district });
-  if (!r.ok) throw new Error(r.error);
-  return { s: r.state, at };
-}
-
-function buildIn(s: GameState, at: CellId, slot: number, building: BuildingId) {
-  return applyCommand(s, { type: 'buildBuilding', planetId: TEST_PLANET, at, slot, building });
-}
-
-function mustBuild(s: GameState, at: CellId, slot: number, building: BuildingId): GameState {
-  const r = buildIn(s, at, slot, building);
-  if (!r.ok) throw new Error(r.error);
-  return r.state;
-}
-
-/** A second city with its own stock, owning the tile `at`. */
+/** A second city with an empty stock on `at`. */
 function addCity(s: GameState, at: CellId, id = 'city-2') {
-  s.cities.push({
-    id,
-    name: 'Outpost',
-    planetId: TEST_PLANET,
-    pos: at,
-    stock: { food: 0, materials: 0, energy: 0, ore: 0, alloys: 0 },
+  const map = s.system.planets[0]?.map;
+  if (!map) throw new Error('no map');
+  const city = newCity(map, id, 'Outpost', TEST_PLANET, at, {
+    food: 0,
+    materials: 0,
+    energy: 0,
+    ore: 0,
+    alloys: 0,
   });
-  tileAt(s, at).ownerCityId = id;
+  s.cities.push(city);
+  markCityCells(map, city);
+  return city;
 }
 
 describe('building data', () => {
-  it('every district has slots and every building a district and known resources', () => {
-    for (const id of DISTRICT_IDS) expect(DISTRICTS[id].slots).toBeGreaterThan(0);
-    for (const b of Object.values(BUILDINGS)) {
-      expect(DISTRICTS[b.district]).toBeDefined();
-      for (const k of [...Object.keys(b.input), ...Object.keys(b.output), ...Object.keys(b.cost)])
+  it('every building has a site, a level, work and known resources', () => {
+    for (const id of BUILDING_IDS) {
+      const b = BUILDINGS[id];
+      if (b.site !== 'city') for (const d of b.site) expect(DISTRICTS[d]).toBeDefined();
+      expect(b.minLevel).toBeGreaterThanOrEqual(1);
+      expect(b.work).toBeGreaterThan(0);
+      for (const k of [
+        ...Object.keys(b.input),
+        ...Object.keys(b.output),
+        ...Object.keys(b.cost),
+        ...Object.keys(b.boost),
+      ])
         expect(RESOURCE_IDS).toContain(k);
     }
-    expect(buildingsFor('mine').map((b) => b.id)).toEqual(['oreExtractor', 'smelter']);
+    for (const id of DISTRICT_IDS) {
+      expect(maxDistrictLevel(DISTRICTS[id])).toBeGreaterThan(1);
+      expect(DISTRICTS[id].levelWork).toHaveLength(DISTRICTS[id].levelCosts.length);
+      expect(buildingsFor(id).length).toBeGreaterThan(1);
+    }
+    expect(buildingsFor('city').length).toBeGreaterThan(1);
+    expect(buildingsFor('mine').map((b) => b.id)).toEqual([
+      'oreExtractor',
+      'smelter',
+      'perimeterWall',
+      'defenseTurret',
+      'autoHaulers',
+    ]);
   });
 });
 
-describe('buildBuilding', () => {
-  it('a new district starts with empty slots', () => {
-    const { s, at } = withDistrict('mine');
-    expect(districtSlots(tileAt(s, at))).toEqual([null, null, null]);
-  });
-
-  it('builds into a slot, charges the cost and adds its output', () => {
-    const { s, at } = withDistrict('mine');
-    const r = buildIn(s, at, 1, 'oreExtractor');
-    expect(r.ok).toBe(true);
-    expect(tileAt(r.state, at).buildings).toEqual([null, 'oreExtractor', null]);
-    expect(stockOf(r.state).materials).toBe(
-      stockOf(s).materials - (BUILDINGS.oreExtractor.cost.materials ?? 0),
-    );
-    expect(computeIncome(r.state).ore).toBe(BUILDINGS.oreExtractor.output.ore);
-    const next = endTurn(r.state);
-    expect(stockOf(next).ore).toBe(BUILDINGS.oreExtractor.output.ore);
-  });
-
-  it('adds unit capacity', () => {
-    const { s, at } = withDistrict('habitat');
-    const cap = playerUnitCap(s);
-    const r = buildIn(s, at, 0, 'housingBlock');
-    expect(r.ok).toBe(true);
-    expect(playerUnitCap(r.state)).toBe(cap + BUILDINGS.housingBlock.unitCap);
-  });
-
-  it('rejects an occupied slot, a missing slot and the wrong district', () => {
-    const { s, at } = withDistrict('mine');
-    const built = mustBuild(s, at, 0, 'oreExtractor');
-    expect(buildIn(built, at, 0, 'smelter')).toMatchObject({ ok: false, error: /already built/ });
-    expect(buildIn(built, at, 3, 'smelter')).toMatchObject({ ok: false, error: /No such/ });
-    expect(buildIn(built, at, -1, 'smelter')).toMatchObject({ ok: false, error: /No such/ });
-    expect(buildIn(built, at, 1, 'irrigation')).toMatchObject({ ok: false, error: /belongs/ });
-  });
-
-  it('rejects tiles without one of your districts, including the city center', () => {
+describe('production', () => {
+  it("a district building adds its output to the city's stock", () => {
     const s = makeTestState();
-    expect(buildIn(s, cityPos(s), 0, 'irrigation')).toMatchObject({ ok: false });
-    const empty = neighbors(s, cityPos(s))[1] as CellId;
-    expect(buildIn(s, empty, 0, 'irrigation')).toMatchObject({ ok: false });
+    const at = borderCell(s);
+    placeDistrict(s, at, 'mine', { buildings: ['oreExtractor'] });
+    expect(computeIncome(s).ore).toBe(BUILDINGS.oreExtractor.output.ore);
+    expect(stockOf(endTurn(s)).ore).toBe(BUILDINGS.oreExtractor.output.ore);
   });
 
-  it('rejects when the network cannot afford it (alloys too)', () => {
-    const { s, at } = withDistrict('farm');
-    expect(buildIn(s, at, 0, 'hydroponics')).toMatchObject({ ok: false, error: /Not enough/ });
-    stockOf(s).alloys = BUILDINGS.hydroponics.cost.alloys ?? 0;
-    const r = buildIn(s, at, 0, 'hydroponics');
-    expect(r.ok).toBe(true);
-    expect(stockOf(r.state).alloys).toBe(0);
-    stockOf(s).materials = 0;
-    expect(buildIn(s, at, 1, 'irrigation')).toMatchObject({ ok: false, error: /Not enough/ });
+  it('city buildings produce into the city stock', () => {
+    const s = makeTestState();
+    const before = networkForecast(s, TEST_CITY).net.materials;
+    s.cities[0]?.buildings.push('fabricator');
+    expect(networkForecast(s, TEST_CITY).net.materials).toBe(
+      before + (BUILDINGS.fabricator.output.materials ?? 0),
+    );
   });
 
-  it('treats a district without a buildings array (old saves) as empty', () => {
-    const { s, at } = withDistrict('farm');
-    delete tileAt(s, at).buildings;
-    const r = buildIn(s, at, 2, 'irrigation');
-    expect(r.ok).toBe(true);
-    expect(tileAt(r.state, at).buildings).toEqual([null, null, 'irrigation']);
-  });
-});
-
-describe('production chains', () => {
   it('a smelter refines ore mined in the same turn into alloys', () => {
-    const { s: s0, at } = withDistrict('mine');
-    let s = mustBuild(s0, at, 0, 'oreExtractor');
-    s = mustBuild(s, at, 1, 'smelter');
+    const s = makeTestState();
+    placeDistrict(s, borderCell(s), 'mine', { buildings: ['oreExtractor', 'smelter'] });
     const forecast = networkForecast(s, TEST_CITY);
     expect(forecast.idle).toEqual([]);
-    expect(forecast.net.ore).toBe(
-      (BUILDINGS.oreExtractor.output.ore ?? 0) - (BUILDINGS.smelter.input.ore ?? 0),
-    );
     expect(forecast.net.alloys).toBe(BUILDINGS.smelter.output.alloys);
     const next = endTurn(s);
     expect(stockOf(next).alloys).toBe(stockOf(s).alloys + forecast.net.alloys);
     expect(stockOf(next).ore).toBe(stockOf(s).ore + forecast.net.ore);
-    expect(stockOf(next).energy).toBe(stockOf(s).energy + forecast.net.energy);
   });
 
   it('a smelter without ore is idle and produces nothing', () => {
-    const { s: s0, at } = withDistrict('mine');
-    const s = mustBuild(s0, at, 2, 'smelter');
-    const forecast = networkForecast(s, TEST_CITY);
-    expect(forecast.idle).toEqual([
+    const s = makeTestState();
+    const at = borderCell(s);
+    placeDistrict(s, at, 'mine', { buildings: ['smelter'] });
+    expect(networkForecast(s, TEST_CITY).idle).toEqual([
       {
         cityId: TEST_CITY,
         cell: at,
-        slot: 2,
+        city: false,
         building: 'smelter',
         missing: { ore: BUILDINGS.smelter.input.ore },
       },
     ]);
-    expect(forecast.net.alloys).toBe(0);
-    const next = endTurn(s);
-    expect(stockOf(next).alloys).toBe(0);
-    // with ore in stock it works
+    expect(stockOf(endTurn(s)).alloys).toBe(0);
     stockOf(s).ore = 5;
     expect(stockOf(endTurn(s)).alloys).toBe(BUILDINGS.smelter.output.alloys);
   });
 
-  it('processing buildings run in slot order while the inputs last', () => {
-    const { s: s0, at } = withDistrict('farm');
-    stockOf(s0).alloys = 10;
-    let s = mustBuild(s0, at, 0, 'hydroponics');
-    s = mustBuild(s, at, 1, 'hydroponics');
-    // No energy in stock: only this turn's city center energy (1) is there, enough for one.
+  it('processing buildings run in district order while the inputs last', () => {
+    const s = makeTestState();
+    const [a, b] = [borderCell(s, 0), borderCell(s, 1)].sort((x, y) => x - y) as [CellId, CellId];
+    placeDistrict(s, a, 'farm', { buildings: ['hydroponics'] });
+    placeDistrict(s, b, 'farm', { buildings: ['hydroponics'] });
     stockOf(s).energy = 0;
+    // Only this turn's city center energy (1) is there: enough for one.
     const forecast = networkForecast(s, TEST_CITY);
-    expect(forecast.idle.map((b) => b.slot)).toEqual([1]);
+    expect(forecast.idle.map((x) => x.cell)).toEqual([b]);
     expect(forecast.idle[0]?.missing).toEqual({ energy: 1 });
-    const next = endTurn(s);
-    expect(stockOf(next).energy).toBe(0);
-    expect(stockOf(next).food).toBe(stockOf(s).food + forecast.net.food);
+  });
+
+  it('population eats food every turn', () => {
+    const s = makeTestState();
+    const one = networkForecast(s, TEST_CITY).net.food;
+    (s.cities[0] as GameState['cities'][number]).pop = 4;
+    expect(networkForecast(s, TEST_CITY).net.food).toBe(one - 3);
+  });
+});
+
+describe('building effects', () => {
+  it('a boost raises the district output by its percentage', () => {
+    const s = makeTestState();
+    const at = borderCell(s);
+    placeDistrict(s, at, 'farm', { buildings: ['irrigation'], level: 2 });
+    const before = networkForecast(s, TEST_CITY).net.food;
+    tileAt(s, at).buildings?.push('cropDrones');
+    expect(networkForecast(s, TEST_CITY).net.food).toBeGreaterThan(before);
+  });
+
+  it('applyBoost rounds half up and leaves other resources alone', () => {
+    expect(applyBoost({ food: 2, energy: 3 }, { food: 25 })).toEqual({ food: 3, energy: 3 });
+    expect(applyBoost({ food: 4 }, { food: 25 })).toEqual({ food: 5 });
+    expect(applyBoost({ food: 1 }, { food: 25 })).toEqual({ food: 1 });
+  });
+
+  it('a wall raises the defense in its district, a shield pylon on every city cell', () => {
+    const s = makeTestState();
+    const at = borderCell(s);
+    placeDistrict(s, at, 'habitat');
+    const inDistrict = addUnit(s, 'marine', at);
+    const inCity = addUnit(s, 'marine', neighbors(s, cityPos(s))[2] as CellId);
+    const d0 = unitDefense(s, inDistrict);
+    const c0 = unitDefense(s, inCity);
+    tileAt(s, at).buildings = ['perimeterWall'];
+    s.cities[0]?.buildings.push('shieldPylon');
+    expect(unitDefense(s, inDistrict)).toBe(d0 + BUILDINGS.perimeterWall.defense);
+    expect(unitDefense(s, inCity)).toBe(c0 + BUILDINGS.shieldPylon.defense);
+  });
+
+  it('unit capacity comes from districts, district and city buildings', () => {
+    const s = makeTestState();
+    const cap = playerUnitCap(s);
+    placeDistrict(s, borderCell(s), 'barracks', { buildings: ['holoTraining'] });
+    s.cities[0]?.buildings.push('trainingHall');
+    expect(playerUnitCap(s)).toBe(cap + 1 + 1);
+  });
+
+  it('a turret shoots the weakest fauna on or next to the district, deterministically', () => {
+    const s = makeTestState();
+    const at = borderCell(s);
+    placeDistrict(s, at, 'habitat', { buildings: ['defenseTurret'], level: 2 });
+    const [n0, n1] = neighbors(s, at);
+    const far = line(s, at, 4)[4] as CellId;
+    const strong = addUnit(s, 'crawler', n0 as CellId, { hp: 50 });
+    const weak = addUnit(s, 'crawler', n1 as CellId, { hp: 40 });
+    const away = addUnit(s, 'crawler', far, { hp: 30 });
+    const a = cloneState(s);
+    const b = cloneState(s);
+    runTurrets(a);
+    runTurrets(b);
+    expect(a).toEqual(b);
+    expect(a.units[strong.id]?.hp).toBe(50);
+    expect(a.units[away.id]?.hp).toBe(30);
+    expect(a.units[weak.id]?.hp).toBeLessThan(40);
+  });
+
+  it('a district saved without a level reads as level 1', () => {
+    const s = makeTestState();
+    const t = placeDistrict(s, borderCell(s), 'mine');
+    delete t.level;
+    expect(districtLevel(t)).toBe(1);
   });
 });
 
 describe('city stocks and networks', () => {
-  it('every city is its own network until cities can be linked', () => {
+  it('every city is its own network and collects its own output', () => {
     const s = makeTestState();
-    addCity(s, line(s, cityPos(s), 4)[4] as CellId);
+    const far = line(s, cityPos(s), 8)[8] as CellId;
+    addCity(s, far);
     expect(logisticNetworks(s)).toEqual([[TEST_CITY], ['city-2']]);
-  });
-
-  it('a city spends only its own network stock', () => {
-    const s = makeTestState();
-    const outpostPos = line(s, cityPos(s), 4)[4] as CellId;
-    addCity(s, outpostPos);
-    const { s: built, at } = withDistrict('farm', s);
-    expect(tileAt(built, at).ownerCityId).toBe(TEST_CITY);
-    // A farm owned by the outpost (no stock) can't be built on, though the capital is rich.
-    const farmAt = neighbors(s, outpostPos)[0] as CellId;
-    tileAt(built, farmAt).ownerCityId = 'city-2';
-    tileAt(built, farmAt).district = 'farm';
-    expect(networkStock(built, 'city-2').materials).toBe(0);
-    expect(buildIn(built, farmAt, 0, 'irrigation')).toMatchObject({
-      ok: false,
-      error: /Not enough/,
-    });
-    stockOf(built, 'city-2').materials = 20;
-    const r = buildIn(built, farmAt, 0, 'irrigation');
-    expect(r.ok).toBe(true);
-    expect(stockOf(r.state, TEST_CITY).materials).toBe(stockOf(built).materials);
-    // Each city collects its own output.
-    const next = endTurn(r.state);
-    expect(stockOf(next, 'city-2').food).toBeGreaterThan(0);
-  });
-
-  it('trained units are homed in their city', () => {
-    const { s, at } = withDistrict('barracks');
-    expect(at).toBeDefined();
-    const r = applyCommand(s, { type: 'trainUnit', cityId: TEST_CITY, unit: 'marine' });
-    expect(r.ok).toBe(true);
-    expect(Object.values(r.state.units)[0]?.homeCityId).toBe(TEST_CITY);
+    placeDistrict(s, s.cities[1]?.border[0] as CellId, 'farm', { cityId: 'city-2' });
+    setStock(s, {}, 'city-2');
+    expect(stockOf(endTurn(s), 'city-2').food).toBeGreaterThan(0);
   });
 });
 
 describe('migrateSave', () => {
-  it('moves the v3 global pool into the first city', () => {
+  it('keeps current saves and rejects older or unknown versions', () => {
     const s = makeTestState();
-    const { stock, ...city } = s.cities[0] as GameState['cities'][number];
-    const v3 = {
-      ...s,
-      version: 3,
-      resources: { food: 7, materials: 8, energy: 9 },
-      cities: [city],
-    };
-    expect(stock).toBeDefined();
-    const migrated = migrateSave(JSON.parse(JSON.stringify(v3)));
-    expect(migrated?.version).toBe(4);
-    expect(migrated && 'resources' in migrated).toBe(false);
-    expect(migrated?.cities[0]?.stock).toEqual({
-      food: 7,
-      materials: 8,
-      energy: 9,
-      ore: 0,
-      alloys: 0,
-    });
-  });
-
-  it('rejects unknown versions', () => {
+    expect(migrateSave(JSON.parse(JSON.stringify(s)))?.version).toBe(5);
+    expect(migrateSave({ ...s, version: 4 })).toBeNull();
     expect(migrateSave({ version: 1 })).toBeNull();
     expect(migrateSave('nope')).toBeNull();
   });

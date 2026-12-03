@@ -1131,6 +1131,33 @@ function drillYard(b: ModelBuilder, { t, tier }: ModelCtx) {
   b.holo(t.glow, 0.08, 0.04, { at: [-0.13, 0.08, -0.06], rot: [0, 0.9, 0] });
 }
 
+/**
+ * Stand-in for buildings that don't have their own model yet (city buildings; former upgrades,
+ * drawn by upgrades.ts on the globe): an octagonal prefab module with a glass band, a glow
+ * ring and the building's color as a marker. Replaced in the city / district model rework
+ * (docs/city-rework.md).
+ */
+function module(color: string) {
+  return (b: ModelBuilder, { t, tier }: ModelCtx) => {
+    const h = 0.08 + 0.03 * tier;
+    b.cyl('body', t.hull, 0.13, 0.15, h, { at: [0, h / 2, 0], seg: 8 });
+    b.cyl('glass', t.window, 0.132, 0.132, 0.02, { at: [0, h * 0.7, 0], seg: 8 });
+    b.cyl('metal', t.frame, 0.09, 0.11, 0.03, { at: [0, h + 0.015, 0], seg: 8 });
+    b.torus('lights', t.glow, 0.15, 0.004, {
+      at: [0, 0.012, 0],
+      rot: [Math.PI / 2, 0, 0],
+      seg: 24,
+      blink: { mode: 'pulse', speed: 0.6 },
+    });
+    b.box('lights', color, [0.05, 0.012, 0.004], { at: [0, h * 0.4, 0.146] });
+    b.sphere('lights', BEACON, 0.006, {
+      at: [0, h + 0.04, 0],
+      seg: 6,
+      blink: { mode: 'blink', speed: 1.3 },
+    });
+  };
+}
+
 type BuildingModel = (b: ModelBuilder, ctx: ModelCtx) => void;
 
 /** Model per building type; a new building won't compile without one. */
@@ -1142,6 +1169,18 @@ const BUILDING_MODELS: Record<BuildingId, BuildingModel> = {
   oreExtractor,
   smelter,
   drillYard,
+  perimeterWall: module('#94a3b8'),
+  defenseTurret: module('#f97316'),
+  fusionCell: module('#38bdf8'),
+  cropDrones: module('#a3e635'),
+  autoHaulers: module('#facc15'),
+  holoTraining: module('#22d3ee'),
+  habStack: module('#e2e8f0'),
+  fabricator: module('#f59e0b'),
+  powerCore: module('#38bdf8'),
+  medBay: module('#f43f5e'),
+  trainingHall: module('#ef4444'),
+  shieldPylon: module('#818cf8'),
 };
 
 const cache = new Map<string, ModelSpec>();

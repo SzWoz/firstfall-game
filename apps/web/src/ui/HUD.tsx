@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useGameStore } from '../store/gameStore';
 import { BattlePanel, BattlesList } from './BattlePanel';
 import { BuildDock } from './DistrictPicker';
-import { DistrictView } from './DistrictView';
+import { SiteView } from './SiteView';
 import { EndTurn } from './EndTurn';
 import { Icon } from './icons';
 import { LogPanel } from './LogPanel';
@@ -63,12 +63,12 @@ function MilestoneBanner() {
 
 export function HUD() {
   const view = useGameStore((s) => s.view);
-  const inDistrict = useGameStore((s) => s.districtView !== null);
+  const inDistrict = useGameStore((s) => s.siteView !== null);
   return (
     <div className="hud">
       <TopBar />
       {view !== 'battle' && <LogPanel />}
-      {view === 'planet' && (inDistrict ? <DistrictView /> : <SelectionPanel />)}
+      {view === 'planet' && (inDistrict ? <SiteView /> : <SelectionPanel />)}
       {view === 'battle' && <BattlePanel />}
       {view === 'planet' && !inDistrict && <BattlesList />}
       {view === 'system' && (

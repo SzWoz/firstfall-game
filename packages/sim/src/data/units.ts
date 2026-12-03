@@ -32,6 +32,8 @@ export interface UnitDef {
   /** Fauna: detection radius for choosing targets. */
   sight: number;
   cost: Partial<Resources>;
+  /** Player units: work points to train it in a production queue. */
+  work: number;
   /** Food consumed per turn while alive (player units). */
   upkeepFood: number;
   /** Fauna: strength tier (1..3); a nest spawns only the tiers its level allows. */
@@ -51,6 +53,7 @@ export const UNITS: Record<UnitTypeId, UnitDef> = {
     moves: 3,
     sight: 0,
     cost: { materials: 10, energy: 5 },
+    work: 10,
     upkeepFood: 1,
     tier: 1,
     tactical: {
@@ -75,6 +78,7 @@ export const UNITS: Record<UnitTypeId, UnitDef> = {
     moves: 3,
     sight: 5,
     cost: {},
+    work: 0,
     upkeepFood: 0,
     tier: 1,
     tactical: {

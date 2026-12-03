@@ -10,15 +10,7 @@ import { BALANCE } from './data/balance';
 import { BUILDINGS } from './data/buildings';
 import { RESOURCE_IDS, emptyResources } from './data/resources';
 import { UNITS } from './data/units';
-import { UPGRADES } from './data/upgrades';
-import {
-  addResources,
-  canAfford,
-  districtSlots,
-  districtUpgrades,
-  getMap,
-  ownedTiles,
-} from './queries';
+import { addResources, canAfford, districtBuildings, getMap, ownedTiles } from './queries';
 import { districtYield } from './tileStats';
 import type { BuildingId, City, GameState, Resources, Tile, Unit } from './types';
 import type { CellId } from './grid';
@@ -100,8 +92,10 @@ export function unitHomeCity(state: GameState, unit: Unit): City | undefined {
 
 export interface IdleBuilding {
   cityId: string;
+  /** The district's cell, or the city center for a city building. */
   cell: CellId;
-  slot: number;
+  /** True for a city building. */
+  city: boolean;
   building: BuildingId;
   /** Inputs the network lacked when the building's turn came. */
   missing: Partial<Resources>;
@@ -120,13 +114,12 @@ function isEmpty(r: Partial<Resources>): boolean {
   return RESOURCE_IDS.every((k) => !r[k]);
 }
 
-/** Summed boost percentages of a district's upgrades, per resource. */
+/** Summed boost percentages of a district's buildings, per resource. */
 export function districtBoost(tile: Tile): Partial<Resources> {
   const out: Partial<Resources> = {};
-  for (const u of districtUpgrades(tile)) {
-    if (!u) continue;
+  for (const b of districtBuildings(tile)) {
     for (const k of RESOURCE_IDS) {
-      const pct = UPGRADES[u].boost[k] ?? 0;
+      const pct = BUILDINGS[b].boost[k] ?? 0;
       if (pct) out[k] = (out[k] ?? 0) + pct;
     }
   }
@@ -150,11 +143,13 @@ export function applyBoost(
 
 /**
  * One turn of production for a network, on `cities` (mutated: pass draft cities or copies):
- * 1. city centers, districts and buildings without inputs produce (a district's yield and those
- *    buildings' output summed, then raised by its upgrades' boost);
- * 2. processing buildings run in order (city, cell, slot) if the network has their inputs, so a
- *    smelter can use ore mined this turn (output raised by the district's boost);
- * 3. player units homed in the network eat.
+ * 1. city centers, city buildings and districts and their buildings without inputs produce (a
+ *    district's yield and those buildings' output summed, then raised by its buildings' boost);
+ * 2. processing buildings run in order (city: its own buildings, then districts by cell, each
+ *    in build order) if the network has their inputs, so a smelter can use ore mined this turn
+ *    (output raised by the district's boost);
+ * 3. player units homed in the network eat;
+ * 4. every city's population eats (`BALANCE.popFood` per pop).
  */
 function produce(state: GameState, cities: readonly City[]): NetworkTurn {
   const net = emptyResources();
@@ -167,25 +162,30 @@ function produce(state: GameState, cities: readonly City[]): NetworkTurn {
   const processors: {
     city: City;
     cell: CellId;
-    slot: number;
+    isCity: boolean;
     building: BuildingId;
     boost: Partial<Resources>;
   }[] = [];
 
   for (const city of cities) {
-    deposit(city, BALANCE.cityCenterIncome);
+    let center = addResources(emptyResources(), BALANCE.cityCenterIncome);
+    for (const b of city.buildings) {
+      const def = BUILDINGS[b];
+      if (isEmpty(def.input)) center = addResources(center, def.output);
+      else processors.push({ city, cell: city.pos, isCity: true, building: b, boost: {} });
+    }
+    deposit(city, center);
     const map = getMap(state, city.planetId);
     if (!map) continue;
     for (const t of ownedTiles(map, city.id)) {
       if (!t.district) continue;
       const boost = districtBoost(t);
       let own = addResources(emptyResources(), districtYield(map, t.cell, t.district));
-      districtSlots(t).forEach((b, slot) => {
-        if (!b) return;
+      for (const b of districtBuildings(t)) {
         const def = BUILDINGS[b];
         if (isEmpty(def.input)) own = addResources(own, def.output);
-        else processors.push({ city, cell: t.cell, slot, building: b, boost });
-      });
+        else processors.push({ city, cell: t.cell, isCity: false, building: b, boost });
+      }
       deposit(city, applyBoost(own, boost));
     }
   }
@@ -206,7 +206,7 @@ function produce(state: GameState, cities: readonly City[]): NetworkTurn {
       idle.push({
         cityId: job.city.id,
         cell: job.cell,
-        slot: job.slot,
+        city: job.isCity,
         building: job.building,
         missing,
       });
@@ -224,6 +224,13 @@ function produce(state: GameState, cities: readonly City[]): NetworkTurn {
     const upkeep = { food: UNITS[u.type].upkeepFood };
     const missing = withdraw(cities, payer, upkeep);
     net.food -= upkeep.food;
+    shortfall.food += missing.food;
+  }
+
+  for (const city of cities) {
+    const eat = { food: city.pop * BALANCE.popFood };
+    const missing = withdraw(cities, city, eat);
+    net.food -= eat.food;
     shortfall.food += missing.food;
   }
 

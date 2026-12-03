@@ -1,14 +1,14 @@
 /**
  * Turn-based combat. Damage = attack^2 / (attack + defense) * scale, rounded, plus a seeded
  * roll of -1..+1, minimum 1. Defense includes the defender's tile bonus (terrain and district
- * upgrades such as walls).
+ * buildings such as walls).
  * Surviving units counterattack once.
  */
 import { BALANCE } from './data/balance';
 import { UNITS } from './data/units';
 import { pushLog } from './draft';
-import { UPGRADES } from './data/upgrades';
-import { districtUpgrades, getMap, neighborsOf, tileDefenseBonus } from './queries';
+import { BUILDINGS } from './data/buildings';
+import { districtBuildings, getMap, neighborsOf, tileDefenseBonus } from './queries';
 import { randomInt, type RngHolder } from './rng';
 import type { GameState, Tile, Unit } from './types';
 
@@ -23,7 +23,7 @@ export function rollDamage(rng: RngHolder, attack: number, defense: number): num
 
 export function unitDefense(state: GameState, unit: Unit): number {
   const tile = getMap(state, unit.planetId)?.tiles[unit.pos];
-  return UNITS[unit.type].defense + (tile ? tileDefenseBonus(tile) : 0);
+  return UNITS[unit.type].defense + (tile ? tileDefenseBonus(state, unit.planetId, tile) : 0);
 }
 
 export interface AttackOutcome {
@@ -111,7 +111,7 @@ export function resolveNestAttack(
 /**
  * Mutates the draft: every district turret fires once (fauna engaged in a battle excepted: the
  * battle is fought on its own field; a district whose patch is part of a battle stays silent) at the weakest fauna unit on or next to
- * its tile (lowest hp, then id), in (planet, cell, slot) order. Turrets take no damage.
+ * its tile (lowest hp, then id), in (planet, cell, building) order. Turrets take no damage.
  */
 export function runTurrets(draft: GameState): void {
   for (const planet of draft.system.planets) {
@@ -124,8 +124,8 @@ export function runTurrets(draft: GameState): void {
         (b) => b.planetId === planet.id && b.field.patches.some((p) => p.mapCell === tile.cell),
       );
       if (inBattle) continue;
-      for (const up of districtUpgrades(tile)) {
-        const attack = up ? UPGRADES[up].turretAttack : 0;
+      for (const b of districtBuildings(tile)) {
+        const attack = BUILDINGS[b].turretAttack;
         if (attack <= 0) continue;
         const reach = new Set([tile.cell, ...neighborsOf(map, tile.cell)]);
         const fighting = new Set((draft.battles ?? []).flatMap((b) => b.units.map((u) => u.id)));

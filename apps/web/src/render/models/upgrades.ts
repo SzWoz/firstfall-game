@@ -1,11 +1,17 @@
 /**
- * Upgrade models, one per `UpgradeId` (a new upgrade won't compile without one). An upgrade is
+ * Models of the buildings that used to be district upgrades (walls, turrets, boosts). One is
  * drawn in plate coordinates (the deck top at y = DISTRICT_PLATE_HEIGHT): its base stands in its
  * upgrade slot's gap between two building slots (`angle`), and it may reach over the whole plate
  * (walls on the rim, drones and haulers circling). Structures look like what they do; boosts
  * show as machines and drones working the district. See CLAUDE.md, "Models".
  */
-import type { UpgradeId } from '@firstfall/sim/types';
+import type { BuildingId } from '@firstfall/sim/types';
+
+/** Buildings drawn by this module, around the plate rather than on a slot. */
+export type UpgradeId = Extract<
+  BuildingId,
+  'perimeterWall' | 'defenseTurret' | 'fusionCell' | 'cropDrones' | 'autoHaulers' | 'holoTraining'
+>;
 import { DISTRICT_PLATE_HEIGHT, DISTRICT_PLATE_RADIUS } from '../planet/placement';
 import { faceCenter, ModelBuilder, polar, shade, type ModelSpec, type V3 } from './kit';
 import { paletteKey, tones, type ModelPalette, type Tones } from './palette';
@@ -355,6 +361,11 @@ const UPGRADE_MODELS: Record<UpgradeId, UpgradeModel> = {
   autoHaulers,
   holoTraining,
 };
+
+/** Is this building drawn by `upgradeModel`? */
+export function isUpgradeModel(id: BuildingId): id is UpgradeId {
+  return id in UPGRADE_MODELS;
+}
 
 const cache = new Map<string, ModelSpec>();
 

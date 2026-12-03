@@ -1,5 +1,4 @@
 import { replayFromSeed } from '@firstfall/sim/actions';
-import { cellNeighbors, getGrid } from '@firstfall/sim/grid';
 import type { GameState } from '@firstfall/sim/types';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { loadActionLog } from '../src/games/service';
@@ -47,17 +46,12 @@ function firstBarracksAction(state: GameState) {
   const city = state.cities[0];
   if (!city) throw new Error('no city');
   const map = state.system.planets.find((p) => p.id === state.startPlanetId)?.map;
-  const at = map
-    ? cellNeighbors(getGrid(map.frequency), city.pos).find(
-        (n) => map.tiles[n]?.terrain === 'plains',
-      )
-    : undefined;
-  if (at === undefined) throw new Error('no plains next to city');
+  const at = map ? city.border.find((n) => map.tiles[n]?.terrain === 'plains') : undefined;
+  if (at === undefined) throw new Error('no plains in the city border');
   return {
-    type: 'buildDistrict' as const,
-    planetId: state.startPlanetId,
-    at,
-    district: 'barracks' as const,
+    type: 'enqueue' as const,
+    site: { cityId: city.id },
+    order: { kind: 'district' as const, district: 'barracks' as const, at },
   };
 }
 
@@ -180,7 +174,11 @@ describe('games API', () => {
       expectedSeq: 0,
       actions: [
         { type: 'endTurn' },
-        { type: 'buildDistrict', planetId: state.startPlanetId, at: city.pos, district: 'farm' },
+        {
+          type: 'enqueue',
+          site: { cityId: city.id },
+          order: { kind: 'district', district: 'farm', at: city.pos },
+        },
       ],
     });
     expect(res.statusCode).toBe(422);

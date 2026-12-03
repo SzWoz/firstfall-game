@@ -21,11 +21,21 @@ function playOpening(seed: string): { actions: GameAction[]; final: GameState } 
   const planetId = state.startPlanetId;
   const freq = state.system.planets.find((p) => p.id === planetId)?.map?.frequency ?? 1;
   const grid = getGrid(freq);
-  for (const n of cellNeighbors(grid, city.pos)) {
-    if (tryAction({ type: 'buildDistrict', planetId, at: n, district: 'barracks' })) break;
+  tryAction({
+    type: 'enqueue',
+    site: { cityId: city.id },
+    order: { kind: 'building', building: 'trainingHall' },
+  });
+  for (const n of city.border) {
+    const order = { kind: 'district' as const, district: 'farm' as const, at: n };
+    if (tryAction({ type: 'enqueue', site: { cityId: city.id }, order })) break;
   }
-  tryAction({ type: 'trainUnit', cityId: city.id, unit: 'marine' });
-  for (let t = 0; t < 12; t++) {
+  for (let t = 0; t < 16; t++) {
+    tryAction({
+      type: 'enqueue',
+      site: { cityId: city.id },
+      order: { kind: 'unit', unit: 'marine' },
+    });
     tryAction({ type: 'endTurn' });
     const marine = Object.values(state.units).find((u) => u.owner === 'player');
     if (marine) {
@@ -67,7 +77,11 @@ describe('actions', () => {
     if (!city) throw new Error('no city');
     const r = replay(s, [
       { type: 'endTurn' },
-      { type: 'buildDistrict', planetId: s.startPlanetId, at: city.pos, district: 'farm' },
+      {
+        type: 'enqueue',
+        site: { cityId: city.id },
+        order: { kind: 'district', district: 'farm', at: city.pos },
+      },
       { type: 'endTurn' },
     ]);
     expect(r.ok).toBe(false);

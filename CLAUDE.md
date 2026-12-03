@@ -148,7 +148,10 @@ packages/sim/src/
   newGame.ts    createNewGame(seed), CURRENT_SAVE_VERSION, migrateSave (old local saves)
   queries.ts    read-only helpers: territory, income, unit cap, lookups, formatYear
   tileStats.ts  derived tile stats (sources, totals) and district yields (+ tileStats.test.ts)
-  commands.ts   Command union, applyCommand, buildDistrictError (+ commands.test.ts)
+  commands.ts   Command union, applyCommand (+ commands.test.ts)
+  city.ts       new cities, population growth, city levels, border claims (+ city.test.ts)
+  queue.ts      production queues of cities and districts: enqueue / dequeue / reorder,
+                validation (enqueueError, districtSiteError), work rates, runQueues (+ queue.test.ts)
   actions.ts    GameAction, applyAction, replay, replayFromSeed, SIM_VERSION (+ actions.test.ts)
   economy.ts    city stocks, logistic networks, per-turn production (+ buildings.test.ts)
   movement.ts   Dijkstra pathing, reachableTiles
@@ -165,7 +168,7 @@ packages/sim/src/
   data/         static, typed definitions: terrain.ts, districts.ts, units.ts, balance.ts,
                 planetgen.ts (all planet generator knobs, incl. the planet sizes and features),
                 features.ts (resource features), resources.ts (resource ids and names), tileStats.ts (stat defs, terrain base stats,
-                STAT_RULES), buildings.ts (buildings that stand in district slots),
+                STAT_RULES), buildings.ts (city and district buildings, incl. walls/turrets/boosts),
                 battlefield.ts (OBSTACLES, PATCH_RULES and BATTLE_ABILITIES for battlefields)
 
 packages/protocol/src/index.ts   GameActionSchema, CreateGameBodySchema, PostActionsBodySchema,
@@ -191,7 +194,8 @@ apps/web/src/
   render/models/   procedural models: kit.ts (ModelBuilder, layers, materials, light/particle
                    shaders), Model.tsx (draws a ModelSpec, ModelClock), palette.ts (faction
                    colors -> tones), districts.ts (district plates by level), buildings.ts (one
-                   model per building and tier), upgrades.ts (upgrade models in the plate gaps)
+                   model per building and tier; stand-ins for the newer ones), upgrades.ts
+                   (models of the former upgrades: walls, turrets, boosts around the plate)
   render/units/    unit squads: rig.ts (RigBuilder: figures as bones, skinned and merged per
                    layer), animations.ts (AnimationId, Pose, clips), marine.ts / crawler.ts (model
                    + clip set), unitModels.ts (UNIT_MODELS, rig cache, squad scales), squad.ts
@@ -215,7 +219,7 @@ apps/web/src/
                    moon, stars, a falling lander), its own small canvas
   ui/              MainMenu (nav: continue / new / load / commander, panes beside it), TopBar/
                    ResourceBar, SelectionPanel, DistrictPicker (BuildDock: drawer beside end turn),
-                   DistrictView (zoomed-in district: building and upgrade slots, level),
+                   SiteView (zoomed-in city or district: level, pop, queue, build list),
                    BattlePanel (battle planning, battles list), LogPanel, EndTurn, HUD (toasts,
                    turn banner, milestone); Logo (SVG emblem + wordmark), Intro (opening, once
                    per browser session), Starfield (intro backdrop), icons.tsx (resource and HUD
@@ -266,31 +270,51 @@ Every error body has the `ApiError` shape `{ error, code, failedAt?, seq? }`.
   Generated with the map (`placeFeatures` in `mapgen.ts`, knobs in `PLANETGEN.features`): per
   feature, clustered noise plus terrain/river/neighbor biases scores the eligible land cells and
   the top `density` share gets it; one feature per tile, never on nests, water or the start cell.
-  At least one feature that helps a buildable district lies within 3 cells of the start.
-- District buildings (`sim/data/buildings.ts`, plan in `docs/district-buildings.md`): a district
-  is a frame with `DistrictDef.slots` building slots (3 now), stored as `Tile.buildings` (one
-  entry per slot, null = empty; missing = all empty, read it with `districtSlots`). A
-  `BuildingDef` belongs to one district type and has a cost, a per-turn `input` (consumed from
-  the network; empty = always works), `output` and `unitCap`. `buildBuilding { planetId, at, slot, building }` fills an empty slot of
-  one of your districts. The district keeps its own income and stat bonus; buildings add to it. In the client, "Build" in the selection panel opens the district view:
-  the camera flies into the hex (`GlobeCameraController.flyTo`) and `DistrictView` shows the
-  slots; Esc / Back leaves it.
-- District levels and upgrades (`sim/data/upgrades.ts`): a district starts at level 1
-  (`Tile.level`, missing = 1, read it with `districtLevel`) and can be raised up to
-  `maxDistrictLevel(def)` (= `levelCosts.length + 1`, 3 now) by `upgradeDistrict { planetId, at }`,
-  paying `DistrictDef.levelCosts[level - 1]`. Every level above 1 adds one upgrade slot
-  (`Tile.upgrades`, read it with `districtUpgrades`); `buildUpgrade { planetId, at, slot, upgrade }`
-  fills one with an `UpgradeDef` of that district type (no duplicates per district). Upgrades are
-  either `structure` (`defense`: added to units' defense on the tile via `tileDefenseBonus`;
-  `turretAttack`: fires at the weakest fauna (lowest hp, then id) on or next to the tile each
-  turn, `runTurrets`; `unitCap`) or `boost` (`boost`: percent per resource on the tile's own
-  output, district yield plus buildings, rounded half up by `applyBoost`). Current upgrades:
-  perimeter wall (+2 defense), defense turret (attack 6) for every district; fusion cell
-  (habitat, +25% energy), crop drones (farm, +25% food), auto haulers (mine, +25% materials and
-  ore), holo training (barracks, +1 unit cap).
-- Territory = every tile the city owns (center and districts) plus their neighbors. A district can
-  be built on any undeveloped tile inside the territory or directly next to it. It costs materials
-  and must stand on allowed terrain.
+  At least one feature that helps a buildable district lies in the start city's first border ring
+  (never on the city's own 7 cells).
+- Cities (`sim/city.ts`, plan and slices in `docs/city-rework.md`): a city covers its center and
+  all the center's neighbors (`cityCells`, 7 cells; every one has `Tile.ownerCityId`, no
+  district). The start needs buildable land (plains/forest/sand/hills) on all of them. A city has
+  `pop` and `growth`: every pop eats `BALANCE.popFood` from the network (production step 4); the
+  network's food balance after that, split between its cities, plus buildings' `growth`, fills the
+  growth box; at `growthThreshold(pop)` the city gains a pop while `pop < cityHousing` (base,
+  `housing` of city buildings, districts and their buildings). A hungry network costs each of its
+  cities its box and a pop (min 1). The city level is derived from pop (`cityLevel`,
+  `BALANCE.cityLevelPop`, 5 levels).
+- Territory and border: territory (`getTerritory`) = every city's 7 cells plus its border
+  (`City.border`, stored: it depends on history). A new city's border is the ring around its 7
+  cells; on reaching each new level (`City.borderLevel` remembers the highest one claimed) it
+  claims `BALANCE.borderClaims[level - 1]` more cells, one at a time: the free cells next to its
+  territory, scored by `borderScore` (closest to the center first, then land a district can use,
+  features, stat bonus; water and nests last; ties by cell id). Districts don't extend it.
+- Production queues (`sim/queue.ts`): every city (`City.queue`) and district (`Tile.queue`) has a
+  queue of `QueueItem`s (`QueueOrder` + `progress`): `building`, `unit`, `district` (city only, a
+  new district on a border cell, reserved while queued) and `level` (district only). Commands:
+  `enqueue { site, order }`, `dequeue { site, index }` (full refund), `moveQueueItem { site, from,
+to }`; `site` is `{ cityId }` or `{ planetId, at }`. The cost is paid from the site city's
+  network when queued. Each turn (`runQueues`, cities by id, then districts by cell) the site's
+  work rate (`siteWorkRate`: city `cityBaseWork + workPerPop * pop`, district
+  `BALANCE.districtWork[level - 1]`) goes into the first order; leftover work carries on. Order
+  work: `BuildingDef.work`, `UnitDef.work`, `DistrictDef.work`, `DistrictDef.levelWork`. A unit
+  waits at full progress while the unit cap or spawn room is missing; a district waits while
+  hostiles stand on its cell. Units count toward the cap when queued. Max `BALANCE.queueMax`.
+- Buildings (`sim/data/buildings.ts`): one `BuildingDef` per id for cities (`site: 'city'`) and
+  districts (`site`: district types); each stands at most once per site, in build order, no slots
+  (`City.buildings`, `Tile.buildings`, read the latter with `districtBuildings`). `minLevel` is the
+  city or district level it needs. Effects, all optional: `input` / `output` (production,
+  processors idle without inputs), `boost` (percent on the district's own output, rounded half up
+  by `applyBoost`), `defense` (units on the district's tile, or on any city cell for city
+  buildings, `tileDefenseBonus`), `turretAttack` (district: shoots the weakest fauna on or next to
+  the tile each turn, `runTurrets`), `unitCap`, `housing`, `growth`, `enablesUnits` (the site's
+  queue may train them; districts also use `DistrictDef.enablesUnits`). The former district
+  upgrades (perimeter wall, defense turret, fusion cell, crop drones, auto haulers, holo training)
+  are buildings of level 2+ districts. A district keeps its own income and stat bonus.
+- District levels: 1 to `maxDistrictLevel(def)` (`levelCosts.length + 1`, 3 now), `Tile.level`
+  (missing = 1, `districtLevel`), raised by a `level` queue order paying
+  `levelCosts[target - 2]`. In the client, "Manage city / district" in the selection panel opens
+  `SiteView`: the camera flies in (`GlobeCameraController.flyTo`, farther for a city); Esc /
+  Back leaves it. Districts are placed with the build dock (or the city view): pick a type, click
+  a highlighted border cell; that queues it in the city.
 - Terrain (`TerrainId`, defined in `sim/data/terrain.ts`): `deepWater` (oceans and seas), `water`
   (shallow: small lakes), `sand` (beaches, deserts), `plains`, `forest`, `hills`,
   `mountains`, `snow` (polar caps and snowy peaks), `swamp`, `alienNest`. Move cost / defense bonus:
@@ -380,8 +404,8 @@ Every error body has the `ApiError` shape `{ error, code, failedAt?, seq? }`.
   A pack hunts player armies within `sight` (opening a battle), otherwise raids a city within
   sight (steals resources), otherwise wanders, leashed to its nest. Engaged fauna don't act on
   the map and turrets don't fire at them.
-- Battlefield structures (`sim/battle/`, `PATCH_RULES.district` / `.upgrade`): a district's
-  patch has one full-cover `building` block per built slot around its center; `perimeterWall`
+- Battlefield structures (`sim/battle/`, `PATCH_RULES.district` / `.building`): a district's
+  patch has one full-cover `building` block per building (up to `maxBlocks`) around its center; `perimeterWall`
   adds a gated `wall` ring; `defenseTurret` adds a turret trait (`BattleField.traits`): an enemy
   entering the patch takes one auto shot per round per turret, and the map turret stays silent
   while its patch is in a battle. A nest battle broods (`NEST_LEVELS.broodEvery` / `broodCount`):
@@ -391,7 +415,7 @@ Every error body has the `ApiError` shape `{ error, code, failedAt?, seq? }`.
   level, from a pool of its starting unit count; afterwards surviving brood rejoins the army up
   to 6, the rest returns to the nest within its capacity or burrows away.
 - Side abilities (`BATTLE_ABILITIES` in `sim/data/battlefield.ts`, named by
-  `PATCH_RULES.upgrade[id].ability`, given by the upgrade's trait to its owner): used with
+  `PATCH_RULES.building[id].ability`, given by the building's trait to its owner): used with
   `battleOrders { ..., abilities: [{ ability, source: traitId, target? }] }`, validated by
   `battleAbilitiesError`, acting at tick 0 on the units then in their cells, then on cooldown
   (`BattleState.cooldowns`). Defense turret: suppressing fire (area, enemies −25 aim this round
@@ -400,7 +424,8 @@ Every error body has the `ApiError` shape `{ error, code, failedAt?, seq? }`.
   round to own units in the area). Fusion cell and holo training have no battle role. The
   player's auto AI uses ready abilities (`aiAbilities`).
 - `endTurn` order: battles auto-play their remaining rounds (AI, battle id order) → production
-  per network → fauna packs act → turrets fire → nests age → nests spawn → reinforcements join
+  per network (pops eat last) → production queues work → cities grow (border claims) → fauna
+  packs act → turrets fire → nests age → nests spawn → reinforcements join
   battle queues, battles get their rounds back → player units refresh → `turn++`.
   The year is shown as `FF+<turn>`.
 
@@ -417,9 +442,9 @@ Every error body has the `ApiError` shape `{ error, code, failedAt?, seq? }`.
    code, except for purely visual choices such as `structureHeight` in `render/layout.ts`.
 5. Give it its level 1 ground color in `DISTRICT_GROUND` in
    `apps/web/src/render/models/districts.ts` (a `Record<DistrictId, …>`, so it won't compile
-   without one); the plates by level are shared, following "Models" below. Give it
-   `levelCosts` and list it in the `districts` of the upgrades that fit it (plus its own boost
-   upgrade if it produces something).
+   without one); the plates by level are shared, following "Models" below. Give it `work`,
+   `housing`, `levelCosts` and `levelWork`, and add it to the `site` of the buildings that fit
+   it (walls, turrets, plus its own boost building if it produces something).
 6. Add or extend tests in `packages/sim/src/*.test.ts`. Bump `SIM_VERSION`, because existing logs
    may replay differently.
 
@@ -602,33 +627,21 @@ downloaded model files). Code lives in `apps/web/src/render/units/`.
 ## How to add a new building
 
 1. Add its id to `BuildingId` in `packages/sim/src/types.ts`.
-2. Add a `BuildingDef` to `BUILDINGS` in `packages/sim/src/data/buildings.ts` (district, cost,
-   input, output, unitCap, color, description). The protocol schema reads ids from `BUILDING_IDS`; the
-   district view lists it via `buildingsFor(district)`.
+2. Add a `BuildingDef` to `BUILDINGS` in `packages/sim/src/data/buildings.ts` (site, minLevel,
+   cost, work, effects, color, description). The protocol schema reads ids from `BUILDING_IDS`;
+   the site view lists it via `buildingsFor(site)`. A new kind of effect is a rule in `sim`
+   driven by a field on `BuildingDef`; a battle role is a row in `PATCH_RULES.building`.
 3. Give it a model in `BUILDING_MODELS` in `apps/web/src/render/models/buildings.ts` (a
-   `Record<BuildingId, …>`, so it won't compile without one), following "Models" below: a
-   makeshift tier 1 branch, a futuristic finished branch and tier 3 extras, palette colors.
+   `Record<BuildingId, …>`, so it won't compile without one), following "Models" below.
 4. Add tests and bump `SIM_VERSION`.
-
-## How to add a district upgrade
-
-1. Add its id to `UpgradeId` in `packages/sim/src/types.ts`.
-2. Add an `UpgradeDef` to `UPGRADES` in `packages/sim/src/data/upgrades.ts` (kind, districts,
-   cost, boost / defense / turretAttack / unitCap, color, description). The protocol schema
-   reads ids from `UPGRADE_IDS`; the district view lists it via `upgradesFor(district)`. A new
-   kind of effect is a rule in `sim` driven by a field on `UpgradeDef`.
-3. Give it a model in `UPGRADE_MODELS` in `apps/web/src/render/models/upgrades.ts` (a
-   `Record<UpgradeId, …>`), following "Models" above.
-4. Add tests (`upgrades.test.ts`) and bump `SIM_VERSION`.
 
 ## How to add a new unit type
 
 1. Add its id to `UnitTypeId` in `packages/sim/src/types.ts`.
 2. Add a `UnitDef` to `UNITS` in `packages/sim/src/data/units.ts` (owner, stats, moves, cost,
    upkeep, sight, and its battle stats in `tactical`). The protocol schema reads unit ids from `UNITS`.
-3. Player units: list the id in some district's `enablesUnits`. `trainUnit` and the UI pick that up.
-   Make the Train button generic if more than one trainable unit exists (it is hard-wired to Marine
-   right now).
+3. Player units: give it `work` and list the id in some district's or building's `enablesUnits`.
+   The queues (`siteUnits`) and the site view pick that up.
    Fauna units: spawn them from `fauna.ts` (e.g. a per-nest spawn table in `data/`).
 4. Give it a squad model in `UNIT_MODELS` in `apps/web/src/render/units/unitModels.ts` (a
    `Record<UnitTypeId, …>`, so it won't compile without one) with its full clip set, following

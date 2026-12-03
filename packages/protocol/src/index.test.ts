@@ -13,8 +13,20 @@ describe('protocol', () => {
     const at = map ? cellNeighbors(getGrid(map.frequency), city.pos)[0] : undefined;
     if (at === undefined) throw new Error('no neighbor');
     const actions: GameAction[] = [
-      { type: 'buildDistrict', planetId: s.startPlanetId, at, district: 'barracks' },
-      { type: 'trainUnit', cityId: city.id, unit: 'marine' },
+      {
+        type: 'enqueue',
+        site: { cityId: city.id },
+        order: { kind: 'district', district: 'barracks', at },
+      },
+      { type: 'enqueue', site: { cityId: city.id }, order: { kind: 'unit', unit: 'marine' } },
+      {
+        type: 'enqueue',
+        site: { planetId: s.startPlanetId, at },
+        order: { kind: 'building', building: 'smelter' },
+      },
+      { type: 'enqueue', site: { planetId: s.startPlanetId, at }, order: { kind: 'level' } },
+      { type: 'dequeue', site: { cityId: city.id }, index: 0 },
+      { type: 'moveQueueItem', site: { cityId: city.id }, from: 0, to: 1 },
       { type: 'moveUnits', unitIds: ['unit-1'], to: at },
       { type: 'attack', unitIds: ['unit-1'], target: at },
       {
@@ -56,11 +68,17 @@ describe('protocol', () => {
   it('rejects malformed actions', () => {
     const bad = [
       { type: 'nuke' },
-      { type: 'buildDistrict', planetId: 'p', at: 0, district: 'casino' },
+      {
+        type: 'enqueue',
+        site: { cityId: 'c' },
+        order: { kind: 'district', district: 'casino', at: 0 },
+      },
+      { type: 'enqueue', site: {}, order: { kind: 'level' } },
+      { type: 'dequeue', site: { cityId: 'c' }, index: -1 },
       { type: 'moveUnits', unitIds: ['u'], to: 0.5 },
       { type: 'moveUnits', unitIds: ['u'], to: -1 },
       { type: 'moveUnits', unitIds: ['u'], to: { q: 0, r: 0 } },
-      { type: 'trainUnit', cityId: 'c', unit: 'dragon' },
+      { type: 'enqueue', site: { cityId: 'c' }, order: { kind: 'unit', unit: 'dragon' } },
       { type: 'attack', unitIds: [''], target: 0 },
       {
         type: 'battleOrders',

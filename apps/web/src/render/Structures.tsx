@@ -1,8 +1,7 @@
 import { BALANCE } from '@firstfall/sim/data/balance';
-import { districtLevel, districtSlots, districtUpgrades } from '@firstfall/sim/queries';
+import { cityCells, cityLevel, districtBuildings, districtLevel } from '@firstfall/sim/queries';
 import { Quaternion, Vector3 } from 'three';
-import type { City, PlanetMap, Tile } from '@firstfall/sim/types';
-import type { DistrictView } from '../store/gameStore';
+import type { BuildingId, City, PlanetMap, Tile } from '@firstfall/sim/types';
 import { cellAnchor } from './planet/geometry';
 import { modelScale, slotOffset } from './planet/placement';
 import { hash01 } from './planet/scatter';
@@ -10,7 +9,7 @@ import { buildingModel } from './models/buildings';
 import { districtModel } from './models/districts';
 import { gapAngles } from './models/kit';
 import { DEFAULT_PALETTE, type ModelPalette } from './models/palette';
-import { upgradeModel } from './models/upgrades';
+import { isUpgradeModel, upgradeModel } from './models/upgrades';
 import { Model, ModelClock } from './models/Model';
 import type { PlanetSurface } from './planet/surface';
 
@@ -34,68 +33,42 @@ function northYaw(position: Vector3, quaternion: Quaternion): number {
   return Math.atan2(-tmpNorth.x, -tmpNorth.z);
 }
 
-/** A district plate with its buildings; empty slots show as pads while the district is open. */
-function DistrictBody({
-  tile,
-  open,
-  slot,
-  yaw,
-}: {
-  tile: Tile;
-  open: boolean;
-  slot: number | null;
-  yaw: number;
-}) {
+/** Spots for buildings on the interim plate (the lot-based layout replaces it). */
+const SPOTS = 3;
+
+/**
+ * A district plate with its buildings: production buildings on the plate's spots in build
+ * order, walls, turrets and boosts around the plate (upgrades.ts). Interim look until the
+ * district model rework (docs/city-rework.md).
+ */
+function DistrictBody({ tile, yaw }: { tile: Tile; yaw: number }) {
   if (!tile.district) return null;
-  const slots = districtSlots(tile);
   const level = districtLevel(tile);
-  const gaps = gapAngles(slots.length);
+  const buildings = districtBuildings(tile);
+  const onSpots = buildings.filter((b) => !isUpgradeModel(b)).slice(0, SPOTS);
+  const around = buildings.filter(isUpgradeModel);
+  const gaps = gapAngles(SPOTS);
   return (
     <group rotation={[0, yaw, 0]}>
       <Model
-        spec={districtModel(tile.district, slots.length, level, PALETTE)}
+        spec={districtModel(tile.district, SPOTS, level, PALETTE)}
         seed={hash01(tile.cell, 0, 71)}
       />
-      {districtUpgrades(tile).map(
-        (u, i) =>
-          u && (
-            <Model
-              key={`u${i}`}
-              spec={upgradeModel(u, gaps[i % gaps.length]!, PALETTE)}
-              seed={hash01(tile.cell, i + 20, 71)}
-            />
-          ),
-      )}
-      {slots.map((b, i) => {
-        const at = slotOffset(i, slots.length);
+      {around.map((u, i) => (
+        <Model
+          key={u}
+          spec={upgradeModel(u, gaps[i % gaps.length]!, PALETTE)}
+          seed={hash01(tile.cell, i + 20, 71)}
+        />
+      ))}
+      {onSpots.map((b, i) => {
+        const at = slotOffset(i, SPOTS);
         return (
-          <group key={i} position={at}>
-            {b ? (
-              // Buildings face the district's center (their model front is +z).
-              <group rotation={[0, Math.atan2(-at[0], -at[2]), 0]}>
-                <Model
-                  spec={buildingModel(b, level, PALETTE)}
-                  seed={hash01(tile.cell, i + 1, 71)}
-                />
-              </group>
-            ) : (
-              open && (
-                <mesh position={[0, 0.01, 0]} raycast={noRaycast}>
-                  <cylinderGeometry args={[0.2, 0.2, 0.02, 6]} />
-                  <meshBasicMaterial
-                    color={slot === i ? '#facc15' : '#ffffff'}
-                    transparent
-                    opacity={slot === i ? 0.9 : 0.45}
-                  />
-                </mesh>
-              )
-            )}
-            {open && b && slot === i && (
-              <mesh position={[0, 0.01, 0]} rotation={[-Math.PI / 2, 0, 0]} raycast={noRaycast}>
-                <ringGeometry args={[0.2, 0.25, 24]} />
-                <meshBasicMaterial color="#facc15" />
-              </mesh>
-            )}
+          <group key={b} position={at}>
+            {/* Buildings face the district's center (their model front is +z). */}
+            <group rotation={[0, Math.atan2(-at[0], -at[2]), 0]}>
+              <Model spec={buildingModel(b, level, PALETTE)} seed={hash01(tile.cell, i + 1, 71)} />
+            </group>
           </group>
         );
       })}
@@ -109,20 +82,50 @@ interface Props {
   /** Current map (districts and nests change during play; the surface only on terrain edits). */
   map: PlanetMap;
   cities: City[];
-  districtView: DistrictView;
 }
 
-export function Structures({ surface, map, cities, districtView }: Props) {
+/**
+ * Interim city look until the lot-based city model (docs/city-rework.md): the center keeps its
+ * marker; each city building stands on one of the 6 surrounding city cells, in build order.
+ */
+function cityBuildingsAt(
+  map: PlanetMap,
+  cities: City[],
+): Map<number, { b: BuildingId; tier: number }> {
+  const out = new Map<number, { b: BuildingId; tier: number }>();
+  for (const c of cities) {
+    const ring = cityCells(map, c).slice(1);
+    const tier = Math.min(3, cityLevel(c));
+    c.buildings.forEach((b, i) => {
+      const cell = ring[i % ring.length];
+      if (cell !== undefined && !out.has(cell)) out.set(cell, { b, tier });
+    });
+  }
+  return out;
+}
+
+export function Structures({ surface, map, cities }: Props) {
   const scale = modelScale(surface.cellSpacing);
+  const cityBuildings = cityBuildingsAt(map, cities);
   return (
     <group>
       <ModelClock />
       {map.tiles.map((t) => {
         const isCity = cities.some((c) => c.pos === t.cell);
-        if (!isCity && !t.district && !t.nest) return null;
+        const cityBuilding = cityBuildings.get(t.cell);
+        if (!isCity && !t.district && !t.nest && !cityBuilding) return null;
         const { position, quaternion } = cellAnchor(surface, t.cell);
         let body: React.ReactNode = null;
-        if (isCity) {
+        if (cityBuilding) {
+          body = (
+            <group scale={2.2}>
+              <Model
+                spec={buildingModel(cityBuilding.b, cityBuilding.tier, PALETTE)}
+                seed={hash01(t.cell, 3, 71)}
+              />
+            </group>
+          );
+        } else if (isCity) {
           body = (
             <>
               <mesh position={[0, 0.5, 0]} raycast={noRaycast}>
@@ -136,15 +139,7 @@ export function Structures({ surface, map, cities, districtView }: Props) {
             </>
           );
         } else if (t.district) {
-          const open = districtView?.at === t.cell;
-          body = (
-            <DistrictBody
-              tile={t}
-              open={open}
-              slot={open ? districtView.slot : null}
-              yaw={northYaw(position, quaternion)}
-            />
-          );
+          body = <DistrictBody tile={t} yaw={northYaw(position, quaternion)} />;
         } else if (t.nest) {
           const s = 0.35 + 0.35 * (t.nest.hp / BALANCE.nestMaxHp);
           body = (

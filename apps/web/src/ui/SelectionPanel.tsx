@@ -3,9 +3,12 @@ import { DISTRICT_IDS, DISTRICTS } from '@firstfall/sim/data/districts';
 import { FEATURES } from '@firstfall/sim/data/features';
 import { TERRAIN } from '@firstfall/sim/data/terrain';
 import { UNITS } from '@firstfall/sim/data/units';
-import { buildDistrictError } from '@firstfall/sim/commands';
+import { districtSiteError } from '@firstfall/sim/queue';
 import {
-  districtSlots,
+  cityForBuild,
+  cityLevel,
+  districtBuildings,
+  districtLevel,
   getCity,
   getMap,
   playerUnitCap,
@@ -21,17 +24,11 @@ import {
   tileStatSources,
   tileStats,
 } from '@firstfall/sim/tileStats';
-import type { DistrictId, GameState, PlanetMap, Resources } from '@firstfall/sim/types';
+import type { DistrictId, GameState, PlanetMap } from '@firstfall/sim/types';
 import type { ReactNode } from 'react';
 import { useGameStore } from '../store/gameStore';
 import { Icon } from './icons';
 import { StatBars, StatSources, YieldText } from './tileInfo';
-
-function costText(cost: Partial<Resources>): string {
-  return Object.entries(cost)
-    .map(([k, v]) => `${v} ${k}`)
-    .join(', ');
-}
 
 /** A meter for hp-like values, colored by how full it is. */
 export function Meter({
@@ -155,7 +152,10 @@ function TileYields({
                 map={map}
                 cell={cell}
                 district={id}
-                error={buildDistrictError(game, { planetId, at: cell, district: id })}
+                error={(() => {
+                  const city = cityForBuild(game, planetId);
+                  return city ? districtSiteError(game, city, id, cell) : 'No city on this planet.';
+                })()}
               />
             ))}
           </ul>
@@ -169,8 +169,7 @@ export function SelectionPanel() {
   const game = useGameStore((s) => s.game);
   const planetId = useGameStore((s) => s.activePlanetId);
   const selection = useGameStore((s) => s.selection);
-  const dispatch = useGameStore((s) => s.dispatch);
-  const openDistrict = useGameStore((s) => s.openDistrict);
+  const openSite = useGameStore((s) => s.openSite);
   const toggleArmyUnit = useGameStore((s) => s.toggleArmyUnit);
   if (!game || !planetId || !selection) return null;
   const map = getMap(game, planetId);
@@ -260,11 +259,8 @@ export function SelectionPanel() {
   const tile = map.tiles[selection.at];
   if (!tile) return null;
   const city = tile.ownerCityId ? getCity(game, tile.ownerCityId) : undefined;
-  const isCenter = city && city.pos === tile.cell;
-  const canTrain = city && (isCenter || tile.district === 'barracks');
-  const hasBarracks = map.tiles.some(
-    (t) => t.ownerCityId === city?.id && t.district === 'barracks',
-  );
+  // Any of the city's 7 cells shows the city.
+  const isCenter = city && !tile.district;
   return (
     <SidePanel
       key={`tile-${tile.cell}`}
@@ -287,15 +283,16 @@ export function SelectionPanel() {
       }
     >
       <TileYields game={game} planetId={planetId} map={map} cell={tile.cell} />
-      {tile.district && city && (
-        <button className="primary cost-btn" onClick={() => openDistrict(tile.cell)}>
+      {city && (
+        <button className="primary cost-btn" onClick={() => openSite(tile.cell)}>
           <span className="btn-main">
             <Icon id="build" size={16} />
-            Manage district
+            {isCenter ? 'Manage city' : 'Manage district'}
           </span>
           <small>
-            {districtSlots(tile).filter(Boolean).length}/{districtSlots(tile).length} building slots
-            used
+            {isCenter
+              ? `Level ${cityLevel(city)} · ${city.pop} pop · ${city.queue.length} queued`
+              : `Level ${districtLevel(tile)} · ${districtBuildings(tile).length} buildings · ${tile.queue?.length ?? 0} queued`}
           </small>
         </button>
       )}
@@ -315,7 +312,7 @@ export function SelectionPanel() {
           </div>
         </div>
       )}
-      {canTrain && (
+      {isCenter && (
         <div className="train">
           <div className="section-label">Military</div>
           <div className="cap-line">
@@ -325,18 +322,6 @@ export function SelectionPanel() {
             </b>
           </div>
           <Meter value={playerUnitCount(game)} max={playerUnitCap(game)} />
-          <button
-            className="cost-btn"
-            disabled={!hasBarracks}
-            title={hasBarracks ? '' : 'Build Barracks first'}
-            onClick={() => city && dispatch({ type: 'trainUnit', cityId: city.id, unit: 'marine' })}
-          >
-            <span className="btn-main">
-              <Icon id="unit" size={16} />
-              Train Marine
-            </span>
-            <small>{costText(UNITS.marine.cost)}</small>
-          </button>
         </div>
       )}
     </SidePanel>

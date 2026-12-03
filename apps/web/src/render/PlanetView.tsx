@@ -13,10 +13,16 @@ import {
 import { Vector3, type DirectionalLight, type PerspectiveCamera } from 'three';
 import { DISTRICTS } from '@firstfall/sim/data/districts';
 import { RESOURCE_IDS } from '@firstfall/sim/data/resources';
-import { buildDistrictError } from '@firstfall/sim/commands';
+import { districtSiteError } from '@firstfall/sim/queue';
 import { cellCenter, getGrid, type CellId } from '@firstfall/sim/grid';
 import { reachableTiles } from '@firstfall/sim/movement';
-import { getTerritory, neighborsOf, unitsAt, unitsOnPlanet } from '@firstfall/sim/queries';
+import {
+  cityForBuild,
+  getTerritory,
+  neighborsOf,
+  unitsAt,
+  unitsOnPlanet,
+} from '@firstfall/sim/queries';
 import { districtYield } from '@firstfall/sim/tileStats';
 import type { DistrictId, PlanetMap, Resources } from '@firstfall/sim/types';
 import { useGameStore } from '../store/gameStore';
@@ -152,6 +158,8 @@ function HoverRing({
  */
 /** Camera-to-focus distance in the district view, in cell spacings (the hex fills the view). */
 const DISTRICT_ZOOM = 2.6;
+/** The same for the city view (its 7 hexes fill the view). */
+const CITY_ZOOM = 6;
 
 /** Bounds of the planet camera's near plane (world units). */
 const NEAR_MIN = 0.01 * WORLD_SCALE;
@@ -187,12 +195,13 @@ function CameraRig({ focus, surface }: { focus: CellId | undefined; surface: Pla
     controller.reset(new Vector3(x, y, z), R, cellSpacing);
   }, [controller, focus, frequency, R, cellSpacing]);
 
-  // Opening a district flies in close to its hex; leaving it zooms back out to where we were.
-  const districtAt = useGameStore((s) => s.districtView?.at);
+  // Opening a city or district flies in close to it; leaving zooms back out to where we were.
+  const siteAt = useGameStore((s) => s.siteView?.at);
+  const siteIsCity = useGameStore((s) => s.siteView?.city === true);
   const savedDistance = useRef<number | null>(null);
   useEffect(() => {
     if (frequency === undefined) return;
-    if (districtAt === undefined) {
+    if (siteAt === undefined) {
       if (savedDistance.current !== null) {
         controller.flyTo(controller.focusDirection(), savedDistance.current);
         savedDistance.current = null;
@@ -200,9 +209,9 @@ function CameraRig({ focus, surface }: { focus: CellId | undefined; surface: Pla
       return;
     }
     savedDistance.current ??= controller.zoomTarget;
-    const [x, y, z] = cellCenter(getGrid(frequency), districtAt);
-    controller.flyTo(new Vector3(x, y, z), cellSpacing * DISTRICT_ZOOM);
-  }, [controller, districtAt, frequency, cellSpacing]);
+    const [x, y, z] = cellCenter(getGrid(frequency), siteAt);
+    controller.flyTo(new Vector3(x, y, z), cellSpacing * (siteIsCity ? CITY_ZOOM : DISTRICT_ZOOM));
+  }, [controller, siteAt, siteIsCity, frequency, cellSpacing]);
 
   useFrame(({ camera }, dt) => {
     controller.update(dt);
@@ -232,7 +241,6 @@ export function PlanetView() {
   const planetId = useGameStore((s) => s.activePlanetId);
   const selection = useGameStore((s) => s.selection);
   const buildMode = useGameStore((s) => s.buildMode);
-  const districtView = useGameStore((s) => s.districtView);
   const clickTile = useGameStore((s) => s.clickTile);
   const openBattle = useGameStore((s) => s.openBattle);
   // Hover lives in HoverRing, so moving the pointer re-renders only that ring.
@@ -283,15 +291,12 @@ export function PlanetView() {
 
   const buildTargets = useMemo(() => {
     if (!game || !planetId || !buildMode || !map) return [];
-    const candidates = new Set<CellId>();
-    for (const k of territory) {
-      candidates.add(k);
-      for (const n of neighborsOf(map, k)) candidates.add(n);
-    }
-    return [...candidates]
+    const city = cityForBuild(game, planetId);
+    if (!city) return [];
+    return [...city.border]
       .sort((a, b) => a - b)
-      .filter((at) => !buildDistrictError(game, { planetId, at, district: buildMode }));
-  }, [game, planetId, buildMode, map, territory]);
+      .filter((at) => !districtSiteError(game, city, buildMode, at));
+  }, [game, planetId, buildMode, map]);
 
   const buildTargetSet = useMemo(() => new Set(buildTargets), [buildTargets]);
 
@@ -330,7 +335,7 @@ export function PlanetView() {
         <Forests surface={surface} map={map} cities={planetCities} />
         <Features surface={surface} map={map} cities={planetCities} />
       </Suspense>
-      <Structures surface={surface} map={map} cities={planetCities} districtView={districtView} />
+      <Structures surface={surface} map={map} cities={planetCities} />
 
       <CellOverlay surface={surface} cells={territory} color="#f8fafc" opacity={0.13} />
       <CellOverlay surface={surface} cells={moveTargets} color="#3b82f6" opacity={0.45} order={1} />

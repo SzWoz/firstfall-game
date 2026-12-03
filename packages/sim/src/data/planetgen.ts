@@ -199,11 +199,12 @@ export const PLANETGEN = {
       },
     },
     /**
-     * The start area (cells within `startRadius` steps of the city) always holds at least one
-     * feature that boosts a district buildable on its tile. If none landed there, the first of
-     * `startFeatures` that fits is added on the nearest suitable free cell.
+     * The start area (cells within `startRadius` steps of the city center, outside the city's
+     * own 7 cells: its first border ring) always holds at least one feature that boosts a
+     * district buildable on its tile. If none landed there, the first of `startFeatures` that
+     * fits is added on the nearest suitable free cell.
      */
-    startRadius: 3,
+    startRadius: 2,
     startFeatures: ['oreDeposit', 'fertileGrove'],
   },
 

@@ -14,7 +14,7 @@ import type { Command } from '@firstfall/sim/commands';
 import type { CellId } from '@firstfall/sim/grid';
 import { reachableTiles } from '@firstfall/sim/movement';
 import { createNewGame } from '@firstfall/sim/newGame';
-import { getMap, neighborsOf, unitsAt } from '@firstfall/sim/queries';
+import { cityAt, cityForBuild, getMap, neighborsOf, unitsAt } from '@firstfall/sim/queries';
 import type { BattleCellId, BattleStance, DistrictId, GameState } from '@firstfall/sim/types';
 import { create } from 'zustand';
 import { ApiRequestError, api, type SessionUser } from '../api/client';
@@ -29,8 +29,11 @@ import { loadGame, saveGame } from './persistence';
 
 export type View = 'menu' | 'system' | 'planet' | 'battle';
 
-/** The district the player has zoomed into to manage its building slots. */
-export type DistrictView = { at: CellId; slot: number | null } | null;
+/**
+ * The city (any of its cells) or district the player has zoomed into to manage its production
+ * queue.
+ */
+export type SiteView = { at: CellId; city?: true } | null;
 
 /**
  * A selected tile, or the army on a tile: `unitIds` is the part of it that acts (all of it by
@@ -67,7 +70,7 @@ interface GameStore {
   activePlanetId: string | null;
   selection: Selection;
   buildMode: DistrictId | null;
-  districtView: DistrictView;
+  siteView: SiteView;
   message: { text: string; kind: 'error' | 'info' } | null;
   syncStatus: SyncStatus;
   /** The battle shown in the battle view (view 'battle'). Opening or leaving it is free. */
@@ -102,9 +105,8 @@ interface GameStore {
   openSystem: () => void;
   backToMenu: () => void;
   setBuildMode: (d: DistrictId | null) => void;
-  openDistrict: (at: CellId) => void;
-  selectSlot: (slot: number | null) => void;
-  closeDistrict: () => void;
+  openSite: (at: CellId) => void;
+  closeSite: () => void;
   clickTile: (at: CellId) => void;
   /** Adds or removes a unit of the selected army from the acting group. */
   toggleArmyUnit: (unitId: string) => void;
@@ -160,7 +162,7 @@ export const useGameStore = create<GameStore>((set, get) => {
       activePlanetId: game.startPlanetId,
       selection: null,
       buildMode: null,
-      districtView: null,
+      siteView: null,
       message: null,
       syncStatus: session.mode === 'remote' ? 'saved' : 'idle',
       battleView: null,
@@ -254,7 +256,7 @@ export const useGameStore = create<GameStore>((set, get) => {
     activePlanetId: null,
     selection: null,
     buildMode: null,
-    districtView: null,
+    siteView: null,
     message: null,
     syncStatus: 'idle',
     battleView: null,
@@ -427,7 +429,7 @@ export const useGameStore = create<GameStore>((set, get) => {
         activePlanetId: planetId,
         selection: null,
         buildMode: null,
-        districtView: null,
+        siteView: null,
         battleView: null,
       });
     },
@@ -437,11 +439,11 @@ export const useGameStore = create<GameStore>((set, get) => {
         view: 'system',
         selection: null,
         buildMode: null,
-        districtView: null,
+        siteView: null,
         battleView: null,
       }),
     backToMenu: () => {
-      set({ view: 'menu', selection: null, buildMode: null, districtView: null, battleView: null });
+      set({ view: 'menu', selection: null, buildMode: null, siteView: null, battleView: null });
       if (get().authStatus === 'signedIn') void get().refreshGames();
     },
 
@@ -449,21 +451,22 @@ export const useGameStore = create<GameStore>((set, get) => {
       set({
         buildMode: d,
         selection: d ? null : get().selection,
-        districtView: d ? null : get().districtView,
+        siteView: d ? null : get().siteView,
       }),
 
-    openDistrict: (at) =>
+    openSite: (at) => {
+      const { game, activePlanetId } = get();
+      // Any cell of a city opens the city, centered on its middle.
+      const city = game && activePlanetId ? cityAt(game, activePlanetId, at) : undefined;
+      const center = city ? city.pos : at;
       set({
-        districtView: { at, slot: null },
-        selection: { kind: 'tile', at },
+        siteView: city ? { at: center, city: true } : { at },
+        selection: { kind: 'tile', at: center },
         buildMode: null,
         message: null,
-      }),
-    selectSlot: (slot) => {
-      const dv = get().districtView;
-      if (dv) set({ districtView: { ...dv, slot } });
+      });
     },
-    closeDistrict: () => set({ districtView: null }),
+    closeSite: () => set({ siteView: null }),
 
     /**
      * Context-sensitive tile click:
@@ -471,17 +474,19 @@ export const useGameStore = create<GameStore>((set, get) => {
      * otherwise select the unit or tile under the cursor.
      */
     clickTile: (at) => {
-      const { game, activePlanetId, buildMode, selection, districtView, dispatch } = get();
+      const { game, activePlanetId, buildMode, selection, siteView, dispatch } = get();
       if (!game || !activePlanetId) return;
-      if (districtView) {
-        // Inside a district, clicking it again keeps the view; clicking elsewhere leaves it.
-        if (districtView.at === at) return;
-        set({ districtView: null });
+      if (siteView) {
+        // Inside a city or district, clicking it again keeps the view; elsewhere leaves it.
+        const viewCity = cityAt(game, activePlanetId, siteView.at);
+        if (siteView.at === at) return;
+        if (viewCity && cityAt(game, activePlanetId, at)?.id === viewCity.id) return;
+        set({ siteView: null });
       }
       if (buildMode) {
-        if (
-          dispatch({ type: 'buildDistrict', planetId: activePlanetId, at, district: buildMode })
-        ) {
+        const city = cityForBuild(game, activePlanetId);
+        const order = { kind: 'district' as const, district: buildMode, at };
+        if (city && dispatch({ type: 'enqueue', site: { cityId: city.id }, order })) {
           set({ buildMode: null, selection: { kind: 'tile', at } });
         }
         return;
@@ -533,7 +538,7 @@ export const useGameStore = create<GameStore>((set, get) => {
       const plan = get().battlePlan;
       if (get().view === 'battle') {
         if (plan) set({ battlePlan: { ...plan, selected: null, aiming: null } });
-      } else if (get().districtView) set({ districtView: null });
+      } else if (get().siteView) set({ siteView: null });
       else set({ selection: null, buildMode: null });
     },
     showMessage: (text, kind = 'error') => set({ message: { text, kind } }),
@@ -549,7 +554,7 @@ export const useGameStore = create<GameStore>((set, get) => {
         activePlanetId: battle.planetId,
         selection: null,
         buildMode: null,
-        districtView: null,
+        siteView: null,
         message: null,
         // Coming back to the same battle keeps the drafted orders and the last playback.
         battlePlan:

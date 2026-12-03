@@ -4,7 +4,7 @@ import { getBattle } from '@firstfall/sim/battle/engage';
 import { axialOf, cellIdOf, patchCells } from '@firstfall/sim/battle/field';
 import { HEX_DIRS, hexAdd, hexScale, type Axial } from '@firstfall/sim/battle/hexgrid';
 import { PATCH_RULES } from '@firstfall/sim/data/battlefield';
-import { districtLevel, districtSlots } from '@firstfall/sim/queries';
+import { districtLevel, districtBuildings } from '@firstfall/sim/queries';
 import {
   abilityCells,
   abilityReach,
@@ -250,11 +250,10 @@ function structureModels(
   field.patches.forEach((p, i) => {
     const tile = map?.tiles[p.mapCell];
     if (!tile?.district) return;
-    const slots = districtSlots(tile);
+    const blocks = districtBuildings(tile).slice(0, PATCH_RULES.district.maxBlocks);
     const c = center(i);
-    slots.forEach((b, s) => {
-      if (!b) return;
-      const dir = HEX_DIRS[Math.floor((6 * s) / slots.length) % 6] as Axial;
+    blocks.forEach((b, s) => {
+      const dir = HEX_DIRS[Math.floor((6 * s) / blocks.length) % 6] as Axial;
       const id = cellIdOf(field, hexAdd(c, hexScale(dir, PATCH_RULES.district.buildingRing)));
       if (id === undefined || field.cells[id]?.obstacle !== 'building') return;
       named.add(id);

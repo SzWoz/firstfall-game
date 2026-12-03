@@ -6,8 +6,8 @@
 import { BALANCE } from '../data/balance';
 import { OBSTACLES, PATCH_CLEAR_RADIUS, PATCH_RULES, type PatchRule } from '../data/battlefield';
 import type { CellId } from '../grid';
-import { UPGRADES } from '../data/upgrades';
-import { districtSlots, districtUpgrades, getMap, neighborsOf } from '../queries';
+import { BUILDINGS } from '../data/buildings';
+import { districtBuildings, getMap, neighborsOf } from '../queries';
 import { randomInt, type RngHolder, type RngState } from '../rng';
 import type {
   BattleCell,
@@ -360,11 +360,12 @@ function connectOpenGround(field: BattleField): void {
 }
 
 /**
- * A district's structures on its patch: one `building` block per built slot on the ring
- * `PATCH_RULES.district.buildingRing` (slot i of n in direction floor(6i / n)), wall rings with
- * gates from `wall` upgrades (a `wall` trait lists the gates), `turret` traits from turret
- * upgrades and `support` traits from other upgrades with a battle ability. Cities belong to the
- * player, so the traits are the player's whichever side attacks.
+ * A district's structures on its patch: one `building` block per building (up to
+ * `PATCH_RULES.district.maxBlocks`, building i of n in direction floor(6i / n)) on the ring
+ * `PATCH_RULES.district.buildingRing`, wall rings with gates from `wall` buildings (a `wall`
+ * trait lists the gates), `turret` traits from turret buildings and `support` traits from other
+ * buildings with a battle ability (`PATCH_RULES.building`). Cities belong to the player, so the
+ * traits are the player's whichever side attacks.
  */
 function addDistrict(
   field: BattleField,
@@ -379,17 +380,17 @@ function addDistrict(
     if (!c || c.patch !== patch || c.blocked || c.river) return;
     c.obstacle = obstacle;
   };
-  const slots = districtSlots(tile);
-  slots.forEach((b, i) => {
-    if (!b) return;
-    const dir = HEX_DIRS[Math.floor((6 * i) / slots.length) % 6] as Axial;
+  const buildings = districtBuildings(tile);
+  const blocks = buildings.slice(0, PATCH_RULES.district.maxBlocks);
+  blocks.forEach((_, i) => {
+    const dir = HEX_DIRS[Math.floor((6 * i) / blocks.length) % 6] as Axial;
     place(hexAdd(centerAxial, hexScale(dir, PATCH_RULES.district.buildingRing)), 'building');
   });
   const center = (field.patches[patch] as BattlePatch).center;
-  districtUpgrades(tile).forEach((up, slot) => {
-    if (!up) return;
-    const rule = PATCH_RULES.upgrade[up];
-    const base = { upgrade: up, owner: 'player' as const, patch, cell: center };
+  buildings.forEach((b) => {
+    const rule = PATCH_RULES.building[b];
+    if (!rule) return;
+    const base = { building: b, owner: 'player' as const, patch, cell: center };
     const ability = rule.ability ? { ability: rule.ability } : {};
     if (rule.wall) {
       const ring = hexRing(centerAxial, rule.wall.ring);
@@ -409,22 +410,22 @@ function addDistrict(
         if (id !== undefined && c && c.patch === patch && !c.blocked) gateCells.push(id);
       });
       traits.push({
-        id: `wall-${tile.cell}-${slot}`,
+        id: `wall-${tile.cell}-${b}`,
         kind: 'wall',
         ...base,
         gates: gateCells.sort((a, b) => a - b),
         ...ability,
       });
-    } else if (rule.turret && UPGRADES[up].turretAttack > 0) {
+    } else if (rule.turret && BUILDINGS[b].turretAttack > 0) {
       traits.push({
-        id: `turret-${tile.cell}-${slot}`,
+        id: `turret-${tile.cell}-${b}`,
         kind: 'turret',
         ...base,
-        attack: UPGRADES[up].turretAttack,
+        attack: BUILDINGS[b].turretAttack,
         ...ability,
       });
     } else if (rule.ability) {
-      traits.push({ id: `support-${tile.cell}-${slot}`, kind: 'support', ...base, ...ability });
+      traits.push({ id: `support-${tile.cell}-${b}`, kind: 'support', ...base, ...ability });
     }
   });
 }

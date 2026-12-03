@@ -24,18 +24,32 @@ export type TerrainId =
   | 'swamp'
   | 'alienNest';
 export type DistrictId = 'habitat' | 'farm' | 'mine' | 'barracks';
-/** A building standing in one slot of a district (see data/buildings.ts). */
+/**
+ * A building of a city or of a district (see data/buildings.ts). Built through the site's
+ * production queue; every building stands at most once per site.
+ */
 export type BuildingId =
+  // Districts
   | 'housingBlock'
   | 'solarArray'
   | 'irrigation'
   | 'hydroponics'
   | 'oreExtractor'
   | 'smelter'
-  | 'drillYard';
-/** A district upgrade standing in one of its upgrade slots (see data/upgrades.ts). */
-export type UpgradeId =
-  'perimeterWall' | 'defenseTurret' | 'fusionCell' | 'cropDrones' | 'autoHaulers' | 'holoTraining';
+  | 'drillYard'
+  | 'perimeterWall'
+  | 'defenseTurret'
+  | 'fusionCell'
+  | 'cropDrones'
+  | 'autoHaulers'
+  | 'holoTraining'
+  // Cities
+  | 'habStack'
+  | 'fabricator'
+  | 'powerCore'
+  | 'medBay'
+  | 'trainingHall'
+  | 'shieldPylon';
 /**
  * Something sitting on a tile on top of its terrain (an ore vein, a vent...). Generated with the
  * map; adds to the tile's stats (see data/features.ts and tileStats.ts).
@@ -76,21 +90,18 @@ export interface Tile {
   hasRiver?: true;
   /** A resource feature on this tile (generated with the map). */
   feature?: FeatureId;
-  /** City id owning this tile's city center or district. */
+  /**
+   * City id owning this tile: one of the 7 cells of a city (its center and the center's
+   * neighbors, without `district`) or one of its districts.
+   */
   ownerCityId?: string;
   district?: DistrictId;
-  /**
-   * Buildings in the district's slots, one entry per slot (null = empty). Missing means every
-   * slot is empty. Read it through `districtSlots` (queries.ts).
-   */
-  buildings?: (BuildingId | null)[];
+  /** The district's buildings in build order (no slots). Missing = none. */
+  buildings?: BuildingId[];
   /** District level, 1 when missing. Read it through `districtLevel` (queries.ts). */
   level?: number;
-  /**
-   * Upgrades in the district's upgrade slots (one slot per level above 1, null = empty).
-   * Missing means every slot is empty. Read it through `districtUpgrades` (queries.ts).
-   */
-  upgrades?: (UpgradeId | null)[];
+  /** The district's production queue (see `QueueItem`). Missing = empty. */
+  queue?: QueueItem[];
   /** Present only while terrain === 'alienNest'. */
   nest?: NestState;
 }
@@ -152,13 +163,48 @@ export interface StarSystem {
   planets: Planet[];
 }
 
+/** Something a site (city or district) can produce through its queue. */
+export type QueueOrder =
+  | { kind: 'building'; building: BuildingId }
+  | { kind: 'unit'; unit: UnitTypeId }
+  /** City queues only: a new district of the city on `at` (reserved while queued). */
+  | { kind: 'district'; district: DistrictId; at: CellId }
+  /** District queues only: raises the district one level. */
+  | { kind: 'level' };
+
+/**
+ * An entry of a production queue. Its cost was paid when it was queued; every turn the site's
+ * work rate goes into the first entry until `progress` reaches the order's work (queries.ts
+ * `orderWork`).
+ */
+export type QueueItem = QueueOrder & { progress: number };
+
+/** A place with a production queue: a city, or a district (by its tile). */
+export type QueueSite = { cityId: string } | { planetId: string; at: CellId };
+
 export interface City {
   id: string;
   name: string;
   planetId: string;
+  /** Center cell; the city covers it and all its neighbors (`cityCells`). */
   pos: CellId;
   /** This city's warehouse. Spending and upkeep draw on the whole network (economy.ts). */
   stock: Resources;
+  /** Population; the city level is derived from it (`cityLevel`). */
+  pop: number;
+  /** Food gathered toward the next pop (`growthThreshold`). */
+  growth: number;
+  /** City buildings in build order. */
+  buildings: BuildingId[];
+  /** The city's production queue. */
+  queue: QueueItem[];
+  /**
+   * Cells of the city's border (its territory beyond its 7 cells), in claim order: the ring
+   * around the city at founding, then a few cells per city level (`BALANCE.borderClaims`).
+   */
+  border: CellId[];
+  /** Highest city level whose border claims were made. */
+  borderLevel: number;
 }
 
 export interface Unit {
@@ -186,7 +232,7 @@ export interface Milestones {
 }
 
 export interface GameState {
-  version: 4;
+  version: 5;
   seed: string;
   rngState: RngState;
   turn: number;
@@ -261,25 +307,25 @@ export interface BattleField {
   cells: (BattleCell | null)[];
   /** patches[0] is the defended tile, then its map neighbors in ring order. */
   patches: BattlePatch[];
-  /** Hex traits from district upgrades (data/battlefield.ts). Missing = none. */
+  /** Hex traits from district buildings (data/battlefield.ts). Missing = none. */
   traits?: BattleTrait[];
 }
 
-/** A side ability an upgrade gives its owner in battle (data/battlefield.ts `BATTLE_ABILITIES`). */
+/** A side ability a building gives its owner in battle (data/battlefield.ts `BATTLE_ABILITIES`). */
 export type BattleAbilityId = 'suppressingFire' | 'sealGates' | 'spotting' | 'supplyDrop';
 
 /**
- * A hex trait: something a district upgrade puts on its patch for the district's owner.
+ * A hex trait: something a district building puts on its patch for the district's owner.
  * `turret`: an enemy of `owner` that moves into a cell of `patch` takes one automatic shot of
  * strength `attack`, at most once per round per turret. `wall`: the wall ring's `gates`.
- * `support`: nothing on the field by itself (boost upgrades). Any trait may give its owner a
+ * `support`: nothing on the field by itself (boost buildings). Any trait may give its owner a
  * side `ability` (used with the round's orders, see `AbilityUse`).
  */
 export interface BattleTrait {
-  /** `<kind>-<mapCell>-<upgrade slot>`; shown as the shooter / source in events. */
+  /** `<kind>-<mapCell>-<building>`; shown as the shooter / source in events. */
   id: string;
   kind: 'turret' | 'wall' | 'support';
-  upgrade: UpgradeId;
+  building: BuildingId;
   owner: Owner;
   patch: number;
   /** Where the trait is drawn and its abilities are aimed from (the patch center). */
