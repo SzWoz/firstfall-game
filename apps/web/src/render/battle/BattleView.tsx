@@ -1,7 +1,10 @@
 import { Line, OrbitControls, PerspectiveCamera } from '@react-three/drei';
 import { useFrame, type ThreeEvent } from '@react-three/fiber';
 import { getBattle } from '@firstfall/sim/battle/engage';
-import { fieldCell } from '@firstfall/sim/battle/field';
+import { axialOf, cellIdOf, patchCells } from '@firstfall/sim/battle/field';
+import { HEX_DIRS, hexAdd, hexScale, type Axial } from '@firstfall/sim/battle/hexgrid';
+import { PATCH_RULES } from '@firstfall/sim/data/battlefield';
+import { districtLevel, districtSlots } from '@firstfall/sim/queries';
 import {
   abilityCells,
   abilityReach,
@@ -10,18 +13,23 @@ import {
   hitChanceFrom,
   targetOf,
 } from '@firstfall/sim/battle/query';
-import { TERRAIN } from '@firstfall/sim/data/terrain';
 import { UNITS } from '@firstfall/sim/data/units';
 import type {
   BattleAbilityId,
   BattleCellId,
-  BattleObstacleId,
+  BattleField,
   BattleState,
   Owner,
+  PlanetMap,
   UnitTypeId,
 } from '@firstfall/sim/types';
-import { useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Color, DoubleSide, Object3D, type Group, type InstancedMesh } from 'three';
+import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { DoubleSide, LineBasicMaterial, type Group } from 'three';
+import { buildingModel } from '../models/buildings';
+import { Model, ModelClock } from '../models/Model';
+import { DEFAULT_PALETTE } from '../models/palette';
+import { createTerrainMaterial } from '../planet/terrainMaterial';
+import { useGroundTextures } from '../terrain/textureArrays';
 import { plannedBattle } from '../../store/battle';
 import { useGameStore } from '../../store/gameStore';
 import { CLICK_DRAG_TOLERANCE } from '../input';
@@ -33,18 +41,32 @@ import { UnitSquad } from '../units/UnitSquad';
 import {
   TICKS_PER_SECOND,
   TURRET_HOVER,
-  cellHeight,
   cellPosition,
   playbackBattle,
   playbackDuration,
   samplePlayback,
   type FigureSample,
 } from './layout';
+import { buildDecor } from './decor';
+import { FOG, createBattleWaterMaterial, createSkyMaterial, setBattleWaterTime } from './scene';
+import {
+  BATTLE_MODEL_SCALE,
+  blockModel,
+  gateModel,
+  nestModel,
+  ventModel,
+  wallSegmentModel,
+} from './structures';
+import {
+  BATTLE_ELEV_SCALE,
+  battleTerrain,
+  fieldKey,
+  knownTerrain,
+  terrainRaycast,
+  worldToAxial,
+  type BattleTerrain,
+} from './terrain';
 
-const RIVER_COLOR = '#2f6f99';
-/** Tint of cells covered by a turret trait. */
-const TURRET_TINT = new Color('#f97316');
-const WATER_COLOR = '#1d4e75';
 /** Area marks of side abilities (planned and during playback). */
 const ABILITY_COLOR: Record<BattleAbilityId, string> = {
   suppressingFire: '#ef4444',
@@ -97,117 +119,183 @@ function AbilityMarks({
   );
 }
 
-function cellColor(battle: BattleState, id: BattleCellId): Color {
-  const c = fieldCell(battle.field, id);
-  if (!c) return new Color('#000');
-  if (c.blocked) return new Color(WATER_COLOR);
-  const col = new Color(c.river ? RIVER_COLOR : TERRAIN[c.terrain].color);
-  if (c.slow && !c.river) col.multiplyScalar(0.8);
-  if (c.high) col.multiplyScalar(1.15);
-  // Patches alternate slightly so the map tiles they come from stay readable.
-  if (c.patch % 2 === 1) col.multiplyScalar(0.93);
-  if (battle.field.traits?.some((t) => t.kind === 'turret' && t.patch === c.patch))
-    col.lerp(TURRET_TINT, 0.18);
-  return col;
-}
+const PALETTE = DEFAULT_PALETTE;
+const noRaycast = () => null;
 
-/** The field as one instanced mesh of hex prisms; clicks map back to cell ids. */
-function FieldMesh({ battle, onCell }: { battle: BattleState; onCell: (c: BattleCellId) => void }) {
-  const ref = useRef<InstancedMesh>(null);
-  const ids = useMemo(() => battle.field.cells.flatMap((c, i) => (c ? [i] : [])), [battle.field]);
-  useLayoutEffect(() => {
-    const mesh = ref.current;
-    if (!mesh) return;
-    const o = new Object3D();
-    ids.forEach((id, i) => {
-      const [x, h, z] = cellPosition(battle.field, id);
-      o.position.set(x, h / 2, z);
-      o.scale.set(0.96, h, 0.96);
-      o.updateMatrix();
-      mesh.setMatrixAt(i, o.matrix);
-      mesh.setColorAt(i, cellColor(battle, id));
+/** Ground materials per snow-line latitude (shared textures; compiled once each). */
+const groundMaterials = new Map<number, ReturnType<typeof createTerrainMaterial>>();
+
+/** The continuous ground: clicks raycast it and map the hit to the nearest hex center. */
+function Ground({
+  terrain,
+  onCell,
+}: {
+  terrain: BattleTerrain;
+  onCell: (c: BattleCellId) => void;
+}) {
+  const textures = useGroundTextures();
+  const raycast = useMemo(() => terrainRaycast(terrain), [terrain]);
+  const lat = Math.round(terrain.latitude * 20) / 20;
+  let material = groundMaterials.get(lat);
+  if (!material) {
+    material = createTerrainMaterial(textures, 0, {
+      flat: { latitude: lat },
+      detail: 0.32,
+      textureScale: 2.2,
+      relief: 0.35,
+      // In-patch lifts (hill domes, ridges) are extra relief, not altitude: rock and snow
+      // lines sit higher than on the globe.
+      landScale: BATTLE_ELEV_SCALE * 1.6,
     });
-    mesh.instanceMatrix.needsUpdate = true;
-    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-    mesh.computeBoundingSphere();
-  }, [battle, ids]);
+    groundMaterials.set(lat, material);
+  }
   return (
-    <instancedMesh
-      ref={ref}
-      args={[undefined, undefined, ids.length]}
+    <mesh
+      geometry={terrain.ground}
+      material={material}
+      raycast={raycast}
       onClick={(e: ThreeEvent<MouseEvent>) => {
         e.stopPropagation();
-        const id = e.instanceId !== undefined ? ids[e.instanceId] : undefined;
-        if (id !== undefined && e.delta <= CLICK_DRAG_TOLERANCE) onCell(id);
+        if (e.delta > CLICK_DRAG_TOLERANCE) return;
+        const id = cellIdOf(terrain.field, worldToAxial(e.point.x, e.point.z));
+        if (id !== undefined) onCell(id);
       }}
-    >
-      <cylinderGeometry args={[1, 1, 1, 6]} />
-      <meshStandardMaterial roughness={0.9} />
-    </instancedMesh>
+    />
   );
 }
 
-function Obstacle({ kind, pos }: { kind: BattleObstacleId; pos: [number, number, number] }) {
-  const [x, y, z] = pos;
-  switch (kind) {
-    case 'tree':
-      return (
-        <mesh position={[x, y + 0.9, z]} raycast={() => null}>
-          <coneGeometry args={[0.55, 1.8, 7]} />
-          <meshStandardMaterial color="#2f5d2a" flatShading />
-        </mesh>
-      );
-    case 'crystal':
-      return (
-        <mesh position={[x, y + 0.6, z]} raycast={() => null}>
-          <octahedronGeometry args={[0.55]} />
-          <meshStandardMaterial color="#67e8f9" emissive="#0e7490" flatShading />
-        </mesh>
-      );
-    case 'vent':
-      return (
-        <mesh position={[x, y + 0.25, z]} raycast={() => null}>
-          <cylinderGeometry args={[0.3, 0.55, 0.5, 8]} />
-          <meshStandardMaterial color="#7c2d12" emissive="#c2410c" emissiveIntensity={0.6} />
-        </mesh>
-      );
-    case 'building':
-      return (
-        <group position={[x, y, z]}>
-          <mesh position={[0, 0.7, 0]} raycast={() => null}>
-            <cylinderGeometry args={[0.75, 0.85, 1.4, 8]} />
-            <meshStandardMaterial color="#64748b" flatShading />
-          </mesh>
-          <mesh position={[0, 1.45, 0]} raycast={() => null}>
-            <cylinderGeometry args={[0.8, 0.8, 0.08, 8]} />
-            <meshStandardMaterial color="#38bdf8" emissive="#0284c7" />
-          </mesh>
-        </group>
-      );
-    case 'wall':
-      return (
-        <mesh position={[x, y + 0.45, z]} raycast={() => null}>
-          <cylinderGeometry args={[0.92, 0.92, 0.9, 6]} />
-          <meshStandardMaterial color="#94a3b8" flatShading />
-        </mesh>
-      );
-    case 'mound':
-      return (
-        <mesh position={[x, y, z]} scale={[1, 0.5, 1]} raycast={() => null}>
-          <sphereGeometry args={[0.7, 10, 8]} />
-          <meshStandardMaterial color="#6b5a43" flatShading />
-        </mesh>
-      );
-    default: {
-      const big = kind === 'boulder';
-      return (
-        <mesh position={[x, y + (big ? 0.5 : 0.35), z]} raycast={() => null}>
-          <dodecahedronGeometry args={[big ? 0.65 : 0.45]} />
-          <meshStandardMaterial color={big ? '#6b6b6b' : '#8a8378'} flatShading />
-        </mesh>
-      );
+const GRID_MATERIAL = new LineBasicMaterial({
+  color: '#f1f5ff',
+  transparent: true,
+  opacity: 0.32,
+  depthWrite: false,
+});
+
+function Water({ terrain }: { terrain: BattleTerrain }) {
+  const material = useMemo(() => createBattleWaterMaterial(), []);
+  useEffect(() => () => material.dispose(), [material]);
+  useFrame(({ clock }) => setBattleWaterTime(material, clock.elapsedTime));
+  return <mesh geometry={terrain.water} material={material} raycast={noRaycast} renderOrder={1} />;
+}
+
+function Sky() {
+  const material = useMemo(() => createSkyMaterial(), []);
+  useEffect(() => () => material.dispose(), [material]);
+  return (
+    <mesh material={material} raycast={noRaycast} frustumCulled={false} renderOrder={-1}>
+      <sphereGeometry args={[400, 32, 16]} />
+    </mesh>
+  );
+}
+
+/** Trees, rocks, reeds and the like, built once per field. */
+function Decor({ terrain }: { terrain: BattleTerrain }) {
+  const decor = useMemo(() => buildDecor(terrain), [terrain]);
+  useEffect(() => () => decor.dispose(), [decor]);
+  return (
+    <group>
+      {decor.meshes.map((m) => (
+        <primitive key={m.uuid} object={m} />
+      ))}
+    </group>
+  );
+}
+
+interface PlacedModel {
+  key: string;
+  spec: ReturnType<typeof wallSegmentModel>;
+  pos: [number, number, number];
+  yaw: number;
+  seed: number;
+}
+
+/**
+ * Built obstacles as models: district buildings (the slot's building, at its tier), wall
+ * segments along their ring, gate pylons, vent stacks. Visual only.
+ */
+function structureModels(
+  field: BattleField,
+  map: PlanetMap | undefined,
+  terrain: BattleTerrain,
+): PlacedModel[] {
+  const out: PlacedModel[] = [];
+  const center = (patch: number): Axial => axialOf(field, field.patches[patch]?.center ?? 0);
+  const place = (id: BattleCellId, toward: Axial) => {
+    const [x, , z] = cellPosition(field, id);
+    const a = axialOf(field, id);
+    const dx = Math.sqrt(3) * (toward.q - a.q + (toward.r - a.r) / 2);
+    const dz = 1.5 * (toward.r - a.r);
+    // Lowest ground under the footprint, so nothing floats on a slope.
+    let y = Infinity;
+    for (let k = 0; k < 6; k++) {
+      const ang = (k / 6) * Math.PI * 2;
+      y = Math.min(y, terrain.height(x + 0.6 * Math.cos(ang), z + 0.6 * Math.sin(ang)));
     }
-  }
+    return {
+      pos: [x, Math.min(y, terrain.height(x, z)) - 0.03, z] as [number, number, number],
+      yaw: Math.atan2(dx, dz),
+    };
+  };
+  const named = new Set<BattleCellId>();
+  field.patches.forEach((p, i) => {
+    const tile = map?.tiles[p.mapCell];
+    if (!tile?.district) return;
+    const slots = districtSlots(tile);
+    const c = center(i);
+    slots.forEach((b, s) => {
+      if (!b) return;
+      const dir = HEX_DIRS[Math.floor((6 * s) / slots.length) % 6] as Axial;
+      const id = cellIdOf(field, hexAdd(c, hexScale(dir, PATCH_RULES.district.buildingRing)));
+      if (id === undefined || field.cells[id]?.obstacle !== 'building') return;
+      named.add(id);
+      out.push({
+        key: `b${id}`,
+        spec: buildingModel(b, districtLevel(tile), PALETTE),
+        ...place(id, c),
+        seed: (id % 97) / 97,
+      });
+    });
+  });
+  const gates = new Set((field.traits ?? []).flatMap((t) => t.gates ?? []));
+  field.cells.forEach((cell, id) => {
+    if (!cell) return;
+    const c = center(cell.patch);
+    if (cell.obstacle === 'building' && !named.has(id)) {
+      const tile = map?.tiles[field.patches[cell.patch]?.mapCell ?? -1];
+      out.push({
+        key: `g${id}`,
+        spec: blockModel(PALETTE, tile ? districtLevel(tile) : 2),
+        ...place(id, c),
+        seed: (id % 89) / 89,
+      });
+    } else if (cell.obstacle === 'wall' || gates.has(id)) {
+      const pl = place(id, c);
+      const [x, , z] = cellPosition(field, id);
+      // Along the ring: the outer face looks away from the patch center.
+      out.push({
+        key: `w${id}`,
+        spec: cell.obstacle === 'wall' ? wallSegmentModel(PALETTE) : gateModel(PALETTE),
+        pos: [x, terrain.height(x, z) - 0.04, z],
+        yaw: pl.yaw + Math.PI,
+        seed: (id % 83) / 83,
+      });
+    } else if (cell.obstacle === 'vent') {
+      out.push({ key: `v${id}`, spec: ventModel(), ...place(id, c), seed: (id % 79) / 79 });
+    }
+  });
+  return out;
+}
+
+function StructureModels({ models }: { models: PlacedModel[] }) {
+  return (
+    <>
+      {models.map((m) => (
+        <group key={m.key} position={m.pos} rotation={[0, m.yaw, 0]} scale={BATTLE_MODEL_SCALE}>
+          <Model spec={m.spec} seed={m.seed} />
+        </group>
+      ))}
+    </>
+  );
 }
 
 /**
@@ -311,23 +399,24 @@ function Nest({
   hp: number;
   alpha?: number;
 }) {
+  // A destroyed nest sinks and shrinks away.
+  const k = 0.3 + 0.7 * alpha;
   return (
     <group position={pos}>
-      <mesh position={[0, 0.1, 0]} scale={[1, 0.7, 1]}>
-        <sphereGeometry args={[0.9, 12, 8, 0, Math.PI * 2, 0, Math.PI / 2]} />
-        <meshStandardMaterial
-          color="#7e22ce"
-          emissive="#4c1d95"
-          flatShading
-          transparent={alpha < 1}
-          opacity={alpha}
-        />
+      <group position={[0, -0.05 - (1 - alpha) * 0.6, 0]} scale={BATTLE_MODEL_SCALE * k}>
+        <Model spec={nestModel()} seed={0.37} />
+      </group>
+      {/* Click target (the model itself takes no clicks). */}
+      <mesh position={[0, 0.5, 0]}>
+        <sphereGeometry args={[0.9, 10, 8]} />
+        <meshBasicMaterial visible={false} />
       </mesh>
-      <TextSprite text={`Nest ${hp}`} color="#e9d5ff" height={0.45} position={[0, 1.4, 0]} />
+      <TextSprite text={`Nest ${hp}`} color="#e9d5ff" height={0.45} position={[0, 2.1, 0]} />
     </group>
   );
 }
 
+/** Cells highlighted by hexes draped over the ground (one geometry per set of cells). */
 function HexMarks({
   battle,
   cells,
@@ -339,24 +428,48 @@ function HexMarks({
   color: string;
   opacity: number;
 }) {
-  return (
-    <>
-      {cells.map((c) => {
-        const [x, y, z] = cellPosition(battle.field, c);
-        return (
-          <mesh
-            key={c}
-            position={[x, y + 0.02, z]}
-            rotation={[-Math.PI / 2, 0, 0]}
-            raycast={() => null}
-          >
-            <circleGeometry args={[0.85, 6, Math.PI / 6]} />
-            <meshBasicMaterial color={color} transparent opacity={opacity} depthWrite={false} />
-          </mesh>
-        );
-      })}
-    </>
+  const terrain = knownTerrain(battle.field);
+  const key = cells.join(',');
+  const geometry = useMemo(
+    () => (terrain && cells.length > 0 ? terrain.drape(cells) : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed by the cell list
+    [terrain, key],
   );
+  useEffect(() => () => geometry?.dispose(), [geometry]);
+  if (!geometry) return null;
+  return (
+    <mesh geometry={geometry} raycast={noRaycast} renderOrder={2}>
+      <meshBasicMaterial
+        color={color}
+        transparent
+        opacity={opacity}
+        depthWrite={false}
+        polygonOffset
+        polygonOffsetFactor={-2}
+        polygonOffsetUnits={-4}
+        toneMapped={false}
+      />
+    </mesh>
+  );
+}
+
+/** Points along the ground from cell to cell (paths follow the relief). */
+function groundPath(field: BattleField, cells: BattleCellId[], lift: number) {
+  const pts: [number, number, number][] = [];
+  const t = knownTerrain(field);
+  cells.forEach((c, i) => {
+    const p = cellPosition(field, c);
+    if (i > 0) {
+      const q = cellPosition(field, cells[i - 1] as BattleCellId);
+      for (let k = 1; k < 4; k++) {
+        const x = q[0] + ((p[0] - q[0]) * k) / 4;
+        const z = q[2] + ((p[2] - q[2]) * k) / 4;
+        pts.push([x, (t?.top(x, z) ?? 0) + lift, z]);
+      }
+    }
+    pts.push([p[0], p[1] + lift, p[2]]);
+  });
+  return pts;
 }
 
 /** Ghost paths and attack lines of the drafted orders, with hit chances. */
@@ -372,7 +485,7 @@ function PlanOverlay({ battle }: { battle: BattleState }) {
         let cell = unit.cell;
         return o.steps.map((s, i) => {
           if (s.kind === 'move') {
-            const pts = [cell, ...s.path].map((c) => lift(cellPosition(battle.field, c)));
+            const pts = groundPath(battle.field, [cell, ...s.path], 0.25);
             cell = s.path[s.path.length - 1] ?? cell;
             return (
               <Line
@@ -554,37 +667,73 @@ export function BattleView() {
   // An ended battle is gone from the state: keep showing its final round.
   const ended = playback?.rounds[playback.rounds.length - 1]?.after;
   const shown = playing ?? live ?? ended;
-  const obstacles = useMemo(
+  const planetId = shown?.planetId;
+  const map = game?.system.planets.find((p) => p.id === planetId)?.map;
+  const key = shown ? fieldKey(shown.field) : '';
+  // Built once per field (it never changes during a battle; rounds clone it).
+  const terrain = useMemo(
+    () => (shown ? battleTerrain(shown.field, map) : undefined),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed by the field's fingerprint
+    [key, map?.detailSeed],
+  );
+  const models = useMemo(
+    () => (shown && terrain ? structureModels(shown.field, map, terrain) : []),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the field never changes
+    [terrain],
+  );
+  // Cells a turret covers get a faint warm tint.
+  const turretCells = useMemo(
     () =>
       shown
-        ? shown.field.cells.flatMap((c, id) =>
-            c?.obstacle ? [{ id, kind: c.obstacle, pos: cellPosition(shown.field, id) }] : [],
-          )
+        ? (shown.field.traits ?? [])
+            .filter((t) => t.kind === 'turret')
+            .flatMap((t) => patchCells(shown.field, t.patch))
         : [],
-    [shown?.field], // eslint-disable-line react-hooks/exhaustive-deps -- the field never changes
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the field never changes
+    [terrain],
   );
-  if (!shown) return null;
+  if (!shown || !terrain) return null;
   const sample = playing && playback && elapsed !== null ? samplePlayback(playback, elapsed) : null;
-  const ground = cellHeight(shown.field, shown.field.patches[0]?.center ?? 0);
+  const ground = terrain.cellTop(shown.field.patches[0]?.center ?? 0);
 
   return (
     <>
-      <PerspectiveCamera makeDefault position={[0, 24, 24]} fov={45} near={0.1} far={500} />
-      <color attach="background" args={['#0b1220']} />
-      <ambientLight intensity={0.55} />
-      <hemisphereLight args={['#dbeafe', '#3f3424', 0.6]} />
-      <directionalLight position={[12, 25, 8]} intensity={2.2} />
+      <PerspectiveCamera
+        key={`cam-${shown.id}`}
+        makeDefault
+        position={[0, ground + 30, 20]}
+        fov={45}
+        near={0.1}
+        far={900}
+      />
+      <color attach="background" args={[FOG.color]} />
+      <fog attach="fog" args={[FOG.color, FOG.near, FOG.far]} />
+      <Sky />
+      <ambientLight intensity={0.12} />
+      <hemisphereLight args={['#bcd4ff', '#2a2118', 0.7]} />
+      <directionalLight position={[-40, 45, 18]} intensity={3} color="#fff4e0" />
+      <ModelClock />
       <OrbitControls
+        key={`orbit-${shown.id}`}
         makeDefault
         target={[0, ground, 0]}
-        maxPolarAngle={1.35}
-        minDistance={6}
-        maxDistance={70}
+        maxPolarAngle={1.32}
+        minDistance={4}
+        maxDistance={55}
       />
-      <FieldMesh battle={shown} onCell={clickCell} />
-      {obstacles.map((o) => (
-        <Obstacle key={o.id} kind={o.kind} pos={o.pos} />
-      ))}
+      <Suspense fallback={null}>
+        <Ground terrain={terrain} onCell={clickCell} />
+        <Decor terrain={terrain} />
+      </Suspense>
+      <Water terrain={terrain} />
+      <lineSegments
+        geometry={terrain.lines}
+        material={GRID_MATERIAL}
+        raycast={noRaycast}
+        renderOrder={2}
+      />
+      <StructureModels models={models} />
+      <HexMarks battle={shown} cells={turretCells} color="#f97316" opacity={0.08} />
       {(shown.field.traits ?? [])
         .filter((t) => t.kind === 'turret')
         .map((t) => (

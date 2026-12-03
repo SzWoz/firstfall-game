@@ -99,7 +99,10 @@ In dev builds, the web store is exposed as `window.__firstfall` (`getState()`, `
    `neighborsOf(map, cell)` / `gridOf(map)` from `queries.ts` in rules. +y is the north pole.
    Planets differ in size (`map.frequency`, see Game rules), never hard-code a frequency or
    cell count; cells keep the same world size on every planet.
-10. **The planet is a globe; the grid is only an overlay.** There are two views:
+10. **The planet is a globe; the grid is only an overlay.** There are two map views (plus the
+    battle view, built the same way: a continuous displaced ground from the field's patches with
+    the same texture sets and terrain shader in flat mode, the hex grid draped as lines, clicks
+    raycast the ground and map the hit to the nearest hex):
     - `SystemView`: the 3D solar system (sun and clickable planets on orbits). Orbit position =
       `orbitPhase + orbitSpeed * turn`, plus a visual-only drift.
     - `PlanetView`: one planet as a continuous, displaced, vertex-colored globe (plus ocean,
@@ -194,7 +197,11 @@ apps/web/src/
                    terrainMaterial.ts (shader detail), waterMaterial.ts (ocean + river water),
                    Globe.tsx, CellOverlay.tsx, placement.ts, cameraController.ts (planet camera)
   render/battle/   BattleView.tsx (third view: tactical field, units, planning overlays, round
-                   playback), layout.ts (cell positions, timeline sampling)
+                   playback), layout.ts (cell positions on the terrain, timeline sampling),
+                   terrain.ts (continuous displaced ground, water, relief-following hex lines,
+                   draped overlays, height lookup and raycast; built once per field),
+                   decor.ts (instanced trees, rocks, bushes, reeds, crystals), structures.ts
+                   (wall, gate, vent, block and nest models), scene.ts (water, sky, fog)
   render/terrain/  looks.ts (ground texture sets and variants), textureArrays.ts (packs the photos
                    into two texture arrays for the triplanar splat)
   ui/              MainMenu (auth, game list, guest), TopBar/ResourceBar, SelectionPanel, DistrictPicker,
@@ -327,7 +334,10 @@ Every error body has the `ApiError` shape `{ error, code, failedAt?, seq? }`.
   hp); a fauna pack attacking an army in `endTurn` opens one too (city raids stay instant). It is
   stored in `GameState.battles` with its own RNG (seeded from the game RNG) and its own field:
   the 7 map hexes become 7 hex patches of radius 4 on a flat axial grid, built from tile data by
-  `PATCH_RULES` (`sim/data/battlefield.ts`: obstacles with cover / sight, slow and high cells).
+  `PATCH_RULES` (`sim/data/battlefield.ts`: obstacles with cover / sight, slow and high cells;
+  a forest patch is mostly woods, a hill patch mostly high ground, a swamp patch mostly slow
+  wetland, and rivers join across neighboring river patches as one course; `connectOpenGround`
+  clears the fewest obstacles so no open cell is cut off).
   Units on the field are engaged: they can't move or attack on the map; a tile in a battle can't
   be attacked again. Rounds are WEGO: both sides' `UnitOrder`s (stance + move / shoot / melee
   steps paid with AP, `UnitDef.tactical`) run together over `battleRoundTicks` ticks in

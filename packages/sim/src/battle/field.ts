@@ -232,18 +232,130 @@ function applyRule(
   }
 }
 
-function addRiver(field: BattleField, rng: RngHolder, centerAxial: Axial, radius: number): void {
-  const dir = HEX_DIRS[randomInt(rng, 0, 2)] as Axial;
-  const side = HEX_DIRS[(HEX_DIRS.indexOf(dir) + 2) % 6] as Axial;
-  for (let w = 0; w < PATCH_RULES.river.width; w++) {
-    for (let t = -radius; t <= radius; t++) {
-      const a = hexAdd(hexAdd(centerAxial, hexScale(dir, t)), hexScale(side, w));
-      const id = cellIdOf(field, a);
-      const c = id === undefined ? undefined : field.cells[id];
-      if (!c || c.blocked || hexDistance(a, centerAxial) > radius) continue;
-      c.slow = true;
-      c.river = true;
+/**
+ * Which river patches the river joins: a spanning tree over adjacent river patches (breadth
+ * first from the lowest patch of each group), so rivers branch but never run in a loop.
+ */
+function riverLinks(
+  centers: readonly Axial[],
+  riverPatches: ReadonlySet<number>,
+  radius: number,
+): Map<number, number[]> {
+  const links = new Map<number, number[]>([...riverPatches].map((p) => [p, []]));
+  const seen = new Set<number>();
+  for (const start of [...riverPatches].sort((a, b) => a - b)) {
+    if (seen.has(start)) continue;
+    seen.add(start);
+    const queue = [start];
+    while (queue.length > 0) {
+      const p = queue.shift() as number;
+      centers.forEach((o, q) => {
+        if (seen.has(q) || !riverPatches.has(q)) return;
+        if (hexDistance(centers[p] as Axial, o) !== 2 * radius + 1) return;
+        seen.add(q);
+        links.get(p)?.push(q);
+        links.get(q)?.push(p);
+        queue.push(q);
+      });
     }
+  }
+  return links;
+}
+
+/**
+ * A river across a patch: from the patch center towards every river patch it is linked with
+ * (`riverLinks`; along one canonical hex line per pair, so neighboring patches meet at their border), and on
+ * towards the far edge when fewer than two neighbors carry it (straight on or bending by 60°; with
+ * no river neighbor at all, straight through in a random direction).
+ */
+function addRiver(
+  field: BattleField,
+  rng: RngHolder,
+  patch: number,
+  centers: readonly Axial[],
+  linked: readonly number[],
+  radius: number,
+): void {
+  const c = centers[patch] as Axial;
+  const links: [Axial, Axial][] = linked.map((p) => {
+    const o = centers[p] as Axial;
+    return p < patch ? [o, c] : [c, o];
+  });
+  if (links.length === 0) {
+    const dir = HEX_DIRS[randomInt(rng, 0, 5)] as Axial;
+    links.push([hexAdd(c, hexScale(dir, -radius)), hexAdd(c, hexScale(dir, radius))]);
+  } else if (links.length === 1) {
+    const [a, b] = links[0] as [Axial, Axial];
+    const other = a.q === c.q && a.r === c.r ? b : a;
+    const back = { q: c.q - other.q, r: c.r - other.r };
+    const bend = randomInt(rng, -1, 1);
+    links.push([c, hexAdd(c, hexRotate(back, (bend + 6) % 6))]);
+  }
+  const mark = (a: Axial) => {
+    const id = cellIdOf(field, a);
+    const cell = id === undefined ? undefined : field.cells[id];
+    if (!cell || cell.patch !== patch || cell.blocked) return;
+    cell.slow = true;
+    cell.river = true;
+  };
+  for (const [a, b] of links)
+    for (const h of hexLine(a, b))
+      for (let w = 0; w < PATCH_RULES.river.width; w++)
+        mark(hexAdd(h, hexScale(HEX_DIRS[0] as Axial, w)));
+}
+
+/**
+ * Opens a way into every pocket of open ground that obstacles cut off from the defended patch:
+ * the fewest obstacles on a path to the main open area are cleared (paths through a forest).
+ * Water, buildings and walls are never crossed. Deterministic: pockets in cell id order, neighbors in HEX_DIRS order.
+ */
+function connectOpenGround(field: BattleField): void {
+  const open = (id: BattleCellId) => isOpenCell(field, id);
+  const start = (field.patches[0] as BattlePatch).center;
+  if (!open(start)) return;
+  const reached = new Uint8Array(field.cells.length);
+  const flood = (from: BattleCellId) => {
+    const stack = [from];
+    reached[from] = 1;
+    while (stack.length > 0) {
+      const id = stack.pop() as BattleCellId;
+      for (const n of fieldNeighbors(field, id))
+        if (!reached[n] && open(n)) {
+          reached[n] = 1;
+          stack.push(n);
+        }
+    }
+  };
+  flood(start);
+  for (let id = 0; id < field.cells.length; id++) {
+    if (!field.cells[id] || reached[id] || !open(id)) continue;
+    // 0-1 BFS from the pocket: open cells cost 0, obstacles 1, water can't be crossed.
+    const cost = new Map<BattleCellId, number>([[id, 0]]);
+    const prev = new Map<BattleCellId, BattleCellId>();
+    const deque: BattleCellId[] = [id];
+    let goal: BattleCellId | undefined;
+    while (deque.length > 0) {
+      const cur = deque.shift() as BattleCellId;
+      if (reached[cur]) {
+        goal = cur;
+        break;
+      }
+      const base = cost.get(cur) as number;
+      for (const n of fieldNeighbors(field, cur)) {
+        const cell = field.cells[n] as BattleCell;
+        if (cell.blocked || cell.obstacle === 'building' || cell.obstacle === 'wall') continue;
+        const step = cell.obstacle ? 1 : 0;
+        if (cost.has(n) && (cost.get(n) as number) <= base + step) continue;
+        cost.set(n, base + step);
+        prev.set(n, cur);
+        if (step === 0) deque.unshift(n);
+        else deque.push(n);
+      }
+    }
+    if (goal === undefined) continue;
+    for (let c: BattleCellId | undefined = goal; c !== undefined; c = prev.get(c))
+      delete (field.cells[c] as BattleCell).obstacle;
+    flood(id);
   }
 }
 
@@ -361,6 +473,13 @@ export function generateBattleField(
 
   const rng: RngHolder = { rngState: seed };
   const traits: BattleTrait[] = [];
+  const centers = sources.map((src) => src.center);
+  const riverPatches = new Set<number>();
+  sources.forEach((src, patch) => {
+    const tile = map.tiles[src.mapCell] as Tile;
+    if (tile.hasRiver && !PATCH_RULES.terrain[tile.terrain].blocked) riverPatches.add(patch);
+  });
+  const rivers = riverLinks(centers, riverPatches, radius);
   sources.forEach((src, patch) => {
     const tile = map.tiles[src.mapCell] as Tile;
     const cells = patchCells(field, patch);
@@ -370,11 +489,13 @@ export function generateBattleField(
       applyRule(field, rng, base, cells, center);
       return;
     }
-    if (tile.hasRiver) addRiver(field, rng, src.center, radius);
+    const linked = rivers.get(patch);
+    if (linked) addRiver(field, rng, patch, centers, linked, radius);
     if (tile.district && tile.ownerCityId) addDistrict(field, tile, patch, src.center, traits);
     applyRule(field, rng, base, cells, center);
     if (tile.feature) applyRule(field, rng, PATCH_RULES.feature[tile.feature], cells, center);
   });
+  connectOpenGround(field);
   if (traits.length > 0) field.traits = traits;
   return field;
 }

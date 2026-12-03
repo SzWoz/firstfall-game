@@ -15,7 +15,9 @@ import type { BattleCell, BattleField } from '../types';
 import {
   coverAgainst,
   fieldDistance,
+  fieldNeighbors,
   generateBattleField,
+  isOpenCell,
   hasLineOfSight,
   patchCells,
 } from './field';
@@ -65,6 +67,57 @@ describe('battlefield generation', () => {
         if (fieldDistance(f, id, p.center) <= PATCH_CLEAR_RADIUS)
           expect(f.cells[id]?.obstacle).toBeUndefined();
     });
+  });
+
+  it('makes a forest patch mostly forest and a hill patch mostly high ground', () => {
+    const { s, at, nb } = setup();
+    setTerrain(s, nb[0] as CellId, 'forest');
+    setTerrain(s, nb[1] as CellId, 'hills');
+    setTerrain(s, nb[2] as CellId, 'swamp');
+    for (let seed = 1; seed <= 8; seed++) {
+      const f = generateBattleField(s, TEST_PLANET, at, seed);
+      const cellsOf = (p: number) => patchCells(f, p).map((id) => f.cells[id] as BattleCell);
+      const share = (p: number, test: (c: BattleCell) => boolean) =>
+        cellsOf(p).filter(test).length / cellsOf(p).length;
+      expect(share(1, (c) => c.obstacle === 'tree')).toBeGreaterThan(0.25);
+      expect(share(2, (c) => !!c.high)).toBeGreaterThan(0.45);
+      expect(share(3, (c) => !!c.slow)).toBeGreaterThan(0.5);
+    }
+  });
+
+  it('leaves no open pocket cut off from the defended patch', () => {
+    const { s, at, nb } = setup();
+    for (const n of nb) setTerrain(s, n, 'forest');
+    setTerrain(s, at, 'forest');
+    for (let seed = 1; seed <= 8; seed++) {
+      const f = generateBattleField(s, TEST_PLANET, at, seed);
+      const start = (f.patches[0] as { center: number }).center;
+      const seen = new Set([start]);
+      const stack = [start];
+      while (stack.length > 0)
+        for (const n of fieldNeighbors(f, stack.pop() as number))
+          if (!seen.has(n) && isOpenCell(f, n)) {
+            seen.add(n);
+            stack.push(n);
+          }
+      f.cells.forEach((c, id) => {
+        if (c && isOpenCell(f, id)) expect(seen.has(id)).toBe(true);
+      });
+    }
+  });
+
+  it('joins the rivers of neighboring river patches at their border', () => {
+    const { s, at, nb } = setup();
+    tileAt(s, at).hasRiver = true;
+    tileAt(s, nb[0] as CellId).hasRiver = true;
+    const f = generateBattleField(s, TEST_PLANET, at, 3);
+    // Some river cell of patch 0 touches a river cell of patch 1.
+    const touching = patchCells(f, 0).some(
+      (id) =>
+        f.cells[id]?.river &&
+        fieldNeighbors(f, id).some((n) => f.cells[n]?.patch === 1 && f.cells[n]?.river),
+    );
+    expect(touching).toBe(true);
   });
 
   it('cover faces the shooter; full obstacles further away block sight', () => {

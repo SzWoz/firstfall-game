@@ -2,7 +2,7 @@
  * Visual-only layout of the battle field and sampling of a round's timeline for playback.
  * Floats are fine here: nothing feeds back into the sim.
  */
-import { axialOf, fieldCell } from '@firstfall/sim/battle/field';
+import { axialOf } from '@firstfall/sim/battle/field';
 import { moveRate } from '@firstfall/sim/battle/resolve';
 import { BALANCE } from '@firstfall/sim/data/balance';
 import type {
@@ -14,6 +14,7 @@ import type {
   UnitTypeId,
 } from '@firstfall/sim/types';
 import type { BattlePlayback } from '../../store/battle';
+import { axialToWorld, knownTerrain } from './terrain';
 
 /** Playback speed of a round. */
 export const TICKS_PER_SECOND = 10;
@@ -28,20 +29,24 @@ const EMERGE_TICKS = 5;
 /** Height of the hovering turret above its cell (tracers start there). */
 export const TURRET_HOVER = 2.2;
 
-const SQRT3 = Math.sqrt(3);
-
-/** Top height of a field cell. */
+/**
+ * Ground height at a field cell's center: the battlefield terrain (render/battle/terrain.ts)
+ * once it is built for this field, else 0.
+ */
 export function cellHeight(field: BattleField, id: BattleCellId): number {
-  const c = fieldCell(field, id);
-  if (!c) return 0;
-  if (c.blocked) return 0.05;
-  return c.high ? 0.6 : 0.2;
+  return knownTerrain(field)?.cellTop(id) ?? 0;
 }
 
-/** World position (x, top y, z) of a field cell; pointy-top hexes of circumradius 1. */
+/** Visible ground (or water) height at a world point of the field. */
+export function groundAt(field: BattleField, x: number, z: number): number {
+  return knownTerrain(field)?.top(x, z) ?? 0;
+}
+
+/** World position (x, ground y, z) of a field cell; pointy-top hexes of circumradius 1. */
 export function cellPosition(field: BattleField, id: BattleCellId): [number, number, number] {
   const a = axialOf(field, id);
-  return [SQRT3 * (a.q + a.r / 2), cellHeight(field, id), 1.5 * a.r];
+  const [x, z] = axialToWorld(a.q, a.r);
+  return [x, cellHeight(field, id), z];
 }
 
 export interface FigureSample {
@@ -138,7 +143,11 @@ export function samplePlayback(pb: BattlePlayback, elapsedTicks: number): Playba
       last = e.tick;
       if (tick >= e.tick) p = pos(e.to);
       else {
-        if (tick > t0) p = lerp3(pos(e.from), pos(e.to), (tick - t0) / (e.tick - t0));
+        if (tick > t0) {
+          p = lerp3(pos(e.from), pos(e.to), (tick - t0) / (e.tick - t0));
+          // Walk over the ground between the cells, not through it.
+          p = [p[0], groundAt(field, p[0], p[2]), p[2]];
+        }
         break;
       }
     }

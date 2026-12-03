@@ -149,7 +149,10 @@ export const BATTLE_ABILITY_IDS = Object.keys(BATTLE_ABILITIES) as BattleAbility
 
 export const PATCH_RULES: {
   terrain: Record<TerrainId, PatchRule>;
-  /** A river crosses the patch through its center as a band of slow cells. */
+  /**
+   * A river crosses the patch through its center as a band of slow cells `width` cells wide,
+   * joining the river of neighboring river patches.
+   */
   river: { width: number };
   feature: Record<FeatureId, PatchRule>;
   /** A district's buildings stand as `building` blocks this many cells from the patch center. */
@@ -161,22 +164,29 @@ export const PATCH_RULES: {
     water: { blocked: true },
     sand: { obstacles: [{ obstacle: 'boulder', clusters: 2, size: 1 }] },
     plains: { obstacles: [{ obstacle: 'boulder', clusters: 3, size: 1 }] },
-    forest: { obstacles: [{ obstacle: 'tree', clusters: 6, size: 3 }] },
+    // A real forest: stands of trees over much of the patch (cut-off pockets get paths, see connectOpenGround),
+    // undergrowth slowing the open ground between them.
+    forest: {
+      obstacles: [{ obstacle: 'tree', clusters: 6, size: 4 }],
+      slow: { clusters: 3, size: 5 },
+    },
+    // The whole patch is a hill: high ground over most of it, rock outcrops.
     hills: {
-      obstacles: [{ obstacle: 'boulder', clusters: 3, size: 2 }],
-      high: { clusters: 3, size: 6 },
+      obstacles: [{ obstacle: 'boulder', clusters: 4, size: 2 }],
+      high: { clusters: 2, size: 18 },
     },
     mountains: {
-      obstacles: [{ obstacle: 'rock', clusters: 4, size: 4 }],
-      high: { clusters: 3, size: 8 },
+      obstacles: [{ obstacle: 'rock', clusters: 5, size: 4 }],
+      high: { clusters: 2, size: 20 },
     },
     snow: {
       obstacles: [{ obstacle: 'boulder', clusters: 2, size: 2 }],
       slow: { clusters: 3, size: 5 },
     },
     swamp: {
-      obstacles: [{ obstacle: 'tree', clusters: 2, size: 2 }],
-      slow: { clusters: 5, size: 7 },
+      // Wet ground everywhere: pools and reed beds (slow) over most cells, a few trees.
+      obstacles: [{ obstacle: 'tree', clusters: 3, size: 2 }],
+      slow: { clusters: 6, size: 8 },
     },
     alienNest: {
       obstacles: [{ obstacle: 'mound', clusters: 4, size: 2 }],
