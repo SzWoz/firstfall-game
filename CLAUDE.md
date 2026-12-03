@@ -407,6 +407,7 @@ structure gets its model the same way, at the same level of detail:
 - **Far future:** the game is set centuries ahead, so finished structures look futuristic:
   faceted and octagonal hulls, glass domes and bands, glowing trim and energy rings, hovering
   and spinning parts, holograms, drones. Nothing should look like a present-day building.
+  The same holds for units, poor ones included (see "Unit models and animations").
 - **Tiers by district level** (`ModelCtx.tier` = district level): level 1 is a poor, makeshift
   outpost (bare levelled ground, worn prefab containers, tarps, crates, rust, scavenged parts,
   no trim lights), level 2 the finished futuristic version, level 3 adds extras (a second
@@ -470,6 +471,17 @@ Every unit is drawn as a **squad of several figures** (a marine unit is 5 soldie
 unit a brood of 5 bugs of different sizes), built in code from the same primitives as the
 structures (`ModelBuilder`, layers `body` / `metal` / `glass` / `lights` / `beams`, no
 downloaded model files). Code lives in `apps/web/src/render/units/`.
+
+- **Space setting, always:** the game is set centuries in the future, among the stars. Every
+  unit must read as science fiction at a glance, including the poorest, cheapest ones.
+  "Poor" means worn, mass-produced, patched sci-fi gear, never present-day or historical
+  equipment. A cheap infantryman still wears a sealed environment suit or a vacuum-rated
+  helmet with a lit visor, breathing gear, armor plates over the suit, and carries an energy or
+  gauss weapon with glowing parts, cells or emitters, not a rifle that looks like a modern firearm.
+  Use the futuristic language of the structures: angular and faceted shapes, glowing trim and
+  status lights in the palette's `glow`, and tech details (antennas, sensor pods, drones,
+  jump packs, holo-markers). Alien fauna look alien: bioluminescence, strange anatomy, not an
+  Earth insect copy. If a model could pass for a soldier or animal of today, it is wrong.
 
 - **One model per unit type:** `UNIT_MODELS: Record<UnitTypeId, UnitModelDef>` in
   `unitModels.ts`, so a new unit type won't compile without one. A `UnitModelDef` has its bone
