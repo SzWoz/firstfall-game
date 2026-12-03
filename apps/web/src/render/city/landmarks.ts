@@ -34,10 +34,10 @@ export const LANDMARK_RING: Partial<Record<BuildingId, number>> = {
   fabricator: 0.9,
 };
 
-type Landmark = (b: ModelBuilder, c: LandmarkCtx) => void;
+export type Landmark = (b: ModelBuilder, c: LandmarkCtx) => void;
 
 /** A low cast pad with a lit edge, the landmark's ground floor. */
-function pad(b: ModelBuilder, t: Tones, r: number, sides = 8, lit = true) {
+export function pad(b: ModelBuilder, t: Tones, r: number, sides = 8, lit = true) {
   b.prism('body', t.frame, sides, r, 0.018);
   b.prism('body', mix(t.frame, t.hull, 0.2), sides, r * 0.94, 0.003, { at: [0, 0.018, 0] });
   if (lit)
@@ -49,7 +49,7 @@ function pad(b: ModelBuilder, t: Tones, r: number, sides = 8, lit = true) {
 }
 
 /** Lit floor bands around a prism. */
-function bands(
+export function bands(
   b: ModelBuilder,
   t: Tones,
   sides: number,
@@ -67,7 +67,7 @@ function bands(
 }
 
 /** The building's own color as a lit marker band on the front. */
-function marker(b: ModelBuilder, id: BuildingId, at: V3, w = 0.06) {
+export function marker(b: ModelBuilder, id: BuildingId, at: V3, w = 0.06) {
   b.box('lights', BUILDINGS[id].color, [w, 0.012, 0.004], {
     at,
     blink: { mode: 'pulse', speed: 0.4 },
@@ -75,7 +75,7 @@ function marker(b: ModelBuilder, id: BuildingId, at: V3, w = 0.06) {
 }
 
 /** A small hovering drone (body, rotor ring, light). */
-function drone(p: ModelBuilder, t: Tones, color: string) {
+export function drone(p: ModelBuilder, t: Tones, color: string) {
   p.sphere('body', t.hull, 0.012, { scale: [1.4, 0.6, 1.4], seg: 8 });
   p.torus('metal', t.frame, 0.02, 0.0025, { seg: 12 });
   p.sphere('lights', color, 0.004, {

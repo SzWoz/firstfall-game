@@ -103,22 +103,29 @@ function segDist(px: number, pz: number, a: V3, b: V3): number {
   return Math.sqrt(x * x + z * z);
 }
 
-const cache = new WeakMap<PlanetSurface, Map<CellId, CityLayout>>();
-
-/** The layout of the city centered on `center` (cached per surface). */
-export function cityLayout(surface: PlanetSurface, map: PlanetMap, center: CellId): CityLayout {
-  let perSurface = cache.get(surface);
-  if (!perSurface) cache.set(surface, (perSurface = new Map()));
-  let layout = perSurface.get(center);
-  if (!layout) perSurface.set(center, (layout = buildLayout(surface, map, center)));
-  return layout;
+/** What a site's layout is made of (see `buildSiteLayout`). */
+interface SiteSpec {
+  /** Plazas (the first is the hub at the site's center). */
+  plazas: (f: Helpers) => { at: V3; r: number }[];
+  /** Streets: from, to, kind. */
+  streets: (f: Helpers, plazas: V3[]) => [V3, V3, Road['kind']][];
+  /** Lot directions: lots turn to the closest of these yaws. */
+  yaws: (plazas: V3[], streets: [V3, V3, Road['kind']][]) => number[];
+  /** May a lot's footprint corner (or center) at x, z on `cell` be built? */
+  accept: (cell: CellId, x: number, z: number) => boolean;
+  /** Lattice reach from the center. */
+  reach: number;
+  salt: number;
 }
 
-function buildLayout(surface: PlanetSurface, map: PlanetMap, center: CellId): CityLayout {
-  const f = frame(surface, center);
-  const ring = neighborsOf(map, center);
-  const cells = new Set<CellId>([center, ...ring]);
+interface Helpers {
+  ground: (x: number, z: number) => V3;
+  centerLocal: (c: CellId) => V3;
+}
 
+/** A layout of lots, streets and plazas around `center` (see the file comment). */
+function buildSiteLayout(surface: PlanetSurface, center: CellId, spec: SiteSpec): CityLayout {
+  const f = frame(surface, center);
   const ground = (x: number, z: number): V3 => {
     const d = f.toDir(x, z);
     const r = surface.topRadius(d.x, d.y, d.z, center);
@@ -133,12 +140,10 @@ function buildLayout(surface: PlanetSurface, map: PlanetMap, center: CellId): Ci
     const d = new Vector3(x, y, z);
     return f.toLocal(d.multiplyScalar(surface.topRadius(x, y, z, c)));
   };
+  const helpers: Helpers = { ground, centerLocal };
 
-  // Plazas and streets.
-  const hub: V3 = ground(0, 0);
-  const plazaAt = ring.map(centerLocal);
-  const plazas: Plaza[] = [hub, ...plazaAt].map((at, i) => {
-    const r = i === 0 ? CENTER_PLAZA_R : PLAZA_R;
+  const plazaSpecs = spec.plazas(helpers);
+  const plazas: Plaza[] = plazaSpecs.map(({ at, r }, i) => {
     const rings: V3[][] = [];
     for (const k of [0.35, 0.7, 1]) {
       const pts: V3[] = [];
@@ -150,8 +155,9 @@ function buildLayout(surface: PlanetSurface, map: PlanetMap, center: CellId): Ci
     }
     return { at, r, rings, center: i === 0 };
   });
-
-  const line = (a: V3, b: V3, kind: Road['kind']): Road => {
+  const plazaAt = plazaSpecs.map((p) => p.at);
+  const segs = spec.streets(helpers, plazaAt);
+  const roads: Road[] = segs.map(([a, b, kind]) => {
     const len = Math.hypot(b[0] - a[0], b[2] - a[2]);
     const n = Math.max(2, Math.ceil(len / 0.09));
     const path: V3[] = [];
@@ -160,37 +166,24 @@ function buildLayout(surface: PlanetSurface, map: PlanetMap, center: CellId): Ci
       path.push(ground(a[0] + (b[0] - a[0]) * t, a[2] + (b[2] - a[2]) * t));
     }
     return { path, kind };
-  };
-  const roads: Road[] = [];
-  const segs: [V3, V3][] = [];
-  plazaAt.forEach((p) => {
-    segs.push([hub, p]);
-    // Outward: a street towards the border, beyond the neighbor plaza.
-    const len = Math.hypot(p[0], p[2]) || 1;
-    const out: V3 = [p[0] + (p[0] / len) * 1.05, 0, p[2] + (p[2] / len) * 1.05];
-    segs.push([p, out]);
   });
-  segs.forEach(([a, b], i) => roads.push(line(a, b, i % 2 === 0 ? 'spoke' : 'outer')));
+  const yaws = spec.yaws(plazaAt, segs);
 
-  // Spoke directions, so the lots of a sector line up with its street.
-  const spokeYaw = plazaAt.map((p) => Math.atan2(p[0], p[2]));
-
-  // Lots on a jittered lattice inside the city's cells, clear of plazas and streets.
+  // Lots on a jittered lattice, clear of plazas and streets.
   const lots: Lot[] = [];
-  const reach = 3.1;
+  const reach = spec.reach;
   const rowH = LOT_SPACING * 0.866;
   let idx = 0;
   for (let row = -Math.ceil(reach / rowH); row * rowH <= reach; row++) {
     const off = (row & 1) * LOT_SPACING * 0.5;
     for (let col = -Math.ceil(reach / LOT_SPACING) - 1; col * LOT_SPACING <= reach; col++) {
-      const h = (k: number) => hash01(center, idx * 8 + k, 913);
+      const h = (k: number) => hash01(center, idx * 8 + k, spec.salt);
       idx++;
       const x = col * LOT_SPACING + off + (h(0) - 0.5) * 0.05;
       const z = row * rowH + (h(1) - 0.5) * 0.05;
       const dist = Math.hypot(x, z);
       if (dist > reach) continue;
-      if (Math.hypot(x - hub[0], z - hub[2]) < CENTER_PLAZA_R + LOT_HALF) continue;
-      if (plazaAt.some((p) => Math.hypot(x - p[0], z - p[2]) < PLAZA_R + LOT_HALF)) continue;
+      if (plazaSpecs.some(({ at, r }) => Math.hypot(x - at[0], z - at[2]) < r + LOT_HALF)) continue;
       if (segs.some(([a, b]) => segDist(x, z, a, b) < ROAD_HALF + LOT_HALF * 0.85)) continue;
       const m = LOT_HALF;
       const probes: [number, number][] = [
@@ -201,17 +194,17 @@ function buildLayout(surface: PlanetSurface, map: PlanetMap, center: CellId): Ci
         [x - m, z - m],
       ];
       const cell = cellOf(x, z);
-      if (!probes.every(([px, pz]) => cells.has(cellOf(px, pz)))) continue;
+      if (!probes.every(([px, pz]) => spec.accept(cellOf(px, pz), px, pz))) continue;
       const ys = probes.map(([px, pz]) => ground(px, pz)[1]);
       // Lots on a steep slope (cliffs, river banks) stay empty.
       const low = Math.min(...ys);
       const high = Math.max(...ys);
       if (high - low > 0.16) continue;
-      // The sector's spoke: the closest spoke direction by angle.
+      // Turn to the closest lot direction.
       const a = Math.atan2(x, z);
-      let yaw = spokeYaw[0] ?? 0;
+      let yaw = yaws[0] ?? 0;
       let best = Infinity;
-      for (const s of spokeYaw) {
+      for (const s of yaws) {
         const d = Math.abs(Math.atan2(Math.sin(a - s), Math.cos(a - s)));
         if (d < best) {
           best = d;
@@ -238,4 +231,89 @@ function buildLayout(surface: PlanetSurface, map: PlanetMap, center: CellId): Ci
   order.forEach(({ l }, i) => (l.rank = i / Math.max(1, order.length - 1)));
   const radius = Math.max(...lots.map((l) => l.dist), 1);
   return { lots, roads, plazas, radius, core: f.toLocal(new Vector3(0, 0, 0)), ground };
+}
+
+function cached(surface: PlanetSurface, key: string, build: () => CityLayout): CityLayout {
+  let perSurface = cache.get(surface);
+  if (!perSurface) cache.set(surface, (perSurface = new Map()));
+  let layout = perSurface.get(key);
+  if (!layout) perSurface.set(key, (layout = build()));
+  return layout;
+}
+
+const cache = new WeakMap<PlanetSurface, Map<string, CityLayout>>();
+
+/** The layout of the city centered on `center` (cached per surface). */
+export function cityLayout(surface: PlanetSurface, map: PlanetMap, center: CellId): CityLayout {
+  return cached(surface, `c${center}`, () => {
+    const ring = neighborsOf(map, center);
+    const cells = new Set<CellId>([center, ...ring]);
+    return buildSiteLayout(surface, center, {
+      plazas: ({ ground, centerLocal }) => [
+        { at: ground(0, 0), r: CENTER_PLAZA_R },
+        ...ring.map((c) => ({ at: centerLocal(c), r: PLAZA_R })),
+      ],
+      streets: (_, [hub, ...plazaAt]) =>
+        plazaAt.flatMap((p): [V3, V3, Road['kind']][] => {
+          // A spoke to the neighbor plaza, then on towards the border.
+          const len = Math.hypot(p[0], p[2]) || 1;
+          const out: V3 = [p[0] + (p[0] / len) * 1.05, 0, p[2] + (p[2] / len) * 1.05];
+          return [
+            [hub as V3, p, 'spoke'],
+            [p, out, 'outer'],
+          ];
+        }),
+      yaws: ([, ...plazaAt]) => plazaAt.map((p) => Math.atan2(p[0], p[2])),
+      accept: (cell) => cells.has(cell),
+      reach: 3.1,
+      salt: 913,
+    });
+  });
+}
+
+/** Plaza radius at a district's center (units stand there). */
+/** How far from its middle a walled district's lot corners reach (inside the wall). */
+const WALLED_REACH = 0.74;
+export const DISTRICT_PLAZA_R = 0.27;
+
+/**
+ * The layout of a district on `cell`: lots over its hex, spilling a little over the edge into
+ * free neighbors (`spill`), so it doesn't read as a hexagon; one access street towards its city
+ * (`towards`) and a small plaza in the middle.
+ */
+export function districtLayout(
+  surface: PlanetSurface,
+  cell: CellId,
+  towards: CellId,
+  spill: ReadonlySet<CellId>,
+  walled = false,
+): CityLayout {
+  const key = `d${cell}:${towards}:${[...spill].sort((a, b) => a - b).join(',')}:${walled}`;
+  return cached(surface, key, () =>
+    buildSiteLayout(surface, cell, {
+      plazas: ({ ground }) => [{ at: ground(0, 0), r: DISTRICT_PLAZA_R }],
+      streets: ({ centerLocal }, [hub]) => {
+        const c = centerLocal(towards);
+        const len = Math.hypot(c[0], c[2]) || 1;
+        return [[hub as V3, [(c[0] / len) * 1.05, 0, (c[2] / len) * 1.05], 'spoke']];
+      },
+      yaws: (_, streets) => {
+        const [, b] = streets[0] ?? [
+          [0, 0, 0],
+          [0, 0, 1],
+        ];
+        const y = Math.atan2(b[0], b[2]);
+        return [0, 1, 2, 3, 4, 5].map((k) => y + (k * Math.PI) / 3);
+      },
+      // A walled district keeps its lots inside the wall (which runs inset along the hex edge).
+      accept: (c, x, z) =>
+        walled
+          ? c === cell && Math.hypot(x, z) < WALLED_REACH
+          : c === cell ||
+            (spill.has(c) &&
+              Math.hypot(x, z) < 0.95 + 0.12 * hash01(cell, Math.round(Math.atan2(x, z) * 3), 5)),
+      reach: 1.2,
+      salt: 917,
+    }),
+  );
 }

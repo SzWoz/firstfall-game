@@ -193,9 +193,8 @@ apps/web/src/
                    planet/scatter.ts holds their shared placement helpers
   render/models/   procedural models: kit.ts (ModelBuilder, layers, materials, light/particle
                    shaders), Model.tsx (draws a ModelSpec, ModelClock), palette.ts (faction
-                   colors -> tones), districts.ts (district plates by level), buildings.ts (one
-                   model per building and tier; stand-ins for the newer ones), upgrades.ts
-                   (models of the former upgrades: walls, turrets, boosts around the plate)
+                   colors -> tones), buildings.ts (`BUILDING_MODELS`: every building's model,
+                   built alone for the battle view)
   render/city/     one merged model per city over its 7 cells: layout.ts (seeded lots on a
                    lattice in the center cell's tangent frame, spokes and outer streets, plazas
                    on the 7 cell centers kept clear for units, all set on the rendered ground),
@@ -205,6 +204,17 @@ apps/web/src/
                    build order on their preferred ring, filler share and class growing with the
                    level, skybridges, air traffic, drones, shield dome; cached per city cell,
                    level, buildings and palette)
+  render/district/ one merged model per district, the same way on its hex (no plate): filler.ts
+                   (solid blocks in each type's style: grow halls, vertical farms, processing
+                   blocks, silos, barracks blocks, hangars ...; habitats use the city filler),
+                   landmarks.ts (the district buildings incl. the former upgrades, and each
+                   type's core), districtModel.ts (access street, core, buildings in build order
+                   on one lot each at 0.85 scale, filler share 60/85/100 % by level; a walled
+                   district keeps its lots inside the wall and doesn't spill)
+  render/walls.ts  perimeter walls: every cell of a walled site (a district, or all 7 city
+                   cells) is walled; one wall runs along the outline of each group of
+                   neighboring walled cells, inset a little, with corner towers and gates where
+                   a street leaves, so neighboring walls join and never overlap
   render/units/    unit squads: rig.ts (RigBuilder: figures as bones, skinned and merged per
                    layer), animations.ts (AnimationId, Pose, clips), marine.ts / crawler.ts (model
                    + clip set), unitModels.ts (UNIT_MODELS, rig cache, squad scales), squad.ts
@@ -317,7 +327,8 @@ to }`; `site` is `{ cityId }` or `{ planetId, at }`. The cost is paid from the s
   the tile each turn, `runTurrets`), `unitCap`, `housing`, `growth`, `enablesUnits` (the site's
   queue may train them; districts also use `DistrictDef.enablesUnits`). The former district
   upgrades (perimeter wall, defense turret, fusion cell, crop drones, auto haulers, holo training)
-  are buildings of level 2+ districts. A district keeps its own income and stat bonus.
+  are buildings of level 2+ districts. A city can build a perimeter wall too (`site` lists
+  `'city'`): it guards all 7 city cells. A district keeps its own income and stat bonus.
 - District levels: 1 to `maxDistrictLevel(def)` (`levelCosts.length + 1`, 3 now), `Tile.level`
   (missing = 1, `districtLevel`), raised by a `level` queue order paying
   `levelCosts[target - 2]`. In the client, "Manage city / district" in the selection panel opens
@@ -448,30 +459,40 @@ to }`; `site` is `{ cityId }` or `{ planetId, at }`. The cost is paid from the s
    training checks, the build UI and the picker all read `DISTRICTS`.
 4. If it needs new behavior, add it as a rule in `sim` (e.g. a query in `queries.ts` or a step in
    `turn.ts`), driven by a field on `DistrictDef`. Never check `district === 'x'` in render or UI
-   code, except for purely visual choices such as `structureHeight` in `render/layout.ts`.
-5. Give it its level 1 ground color in `DISTRICT_GROUND` in
-   `apps/web/src/render/models/districts.ts` (a `Record<DistrictId, …>`, so it won't compile
-   without one); the plates by level are shared, following "Models" below. Give it `work`,
-   `housing`, `levelCosts` and `levelWork`, and add it to the `site` of the buildings that fit
-   it (walls, turrets, plus its own boost building if it produces something).
+   code, except for purely visual choices (its look in `render/district/`).
+5. Give it a core in `DISTRICT_CORES` (`render/district/landmarks.ts`, a `Record<DistrictId, …>`,
+   so it won't compile without one) and a filler set in `render/district/filler.ts`, following
+   "Models" below. Give it `work`, `housing`, `levelCosts` and `levelWork`, and add it to the
+   `site` of the buildings that fit it (walls, turrets, plus its own boost building if it
+   produces something).
 6. Add or extend tests in `packages/sim/src/*.test.ts`. Bump `SIM_VERSION`, because existing logs
    may replay differently.
 
 ## Models (districts, buildings and every future structure)
 
-Every district plate and building has a detailed, animated model built **in code** from
+Every city, district and building has a detailed, animated model built **in code** from
 primitives with `ModelBuilder` (`render/models/kit.ts`). Any new district, building or other
 structure gets its model the same way, at the same level of detail:
 
-- **Far future:** the game is set centuries ahead, so finished structures look futuristic:
+- **Far future:** the game is set centuries ahead, so every structure looks futuristic:
   faceted and octagonal hulls, glass domes and bands, glowing trim and energy rings, hovering
   and spinning parts, holograms, drones. Nothing should look like a present-day building.
   The same holds for units, poor ones included (see "Unit models and animations").
-- **Tiers by district level** (`ModelCtx.tier` = district level): level 1 is a poor, makeshift
-  outpost (bare levelled ground, worn prefab containers, tarps, crates, rust, scavenged parts,
-  no trim lights), level 2 the finished futuristic version, level 3 adds extras (a second
-  tower, holograms, drones, light rings). A plate at level 1 has the slot pads and nothing else.
-  Every building model branches on `tier`.
+- **Sites are laid out on lots, never on plates** (`render/city/layout.ts`): a city or district
+  gets a seeded lattice of lots in its center cell's tangent frame, set on the rendered ground,
+  with streets and the units' standing spots (every city cell's center, a district's middle)
+  kept clear. Each structure stands upright on its own foundation sunk into the ground, so the
+  site follows the terrain; streets are draped ribbons. No discs, no plates, no flattening.
+- **Landmarks and filler:** every built building is a landmark on the free lot closest to its
+  preferred ring (`LANDMARK_RING`, `DISTRICT_RING`), placed in build order, so it always shows
+  up in the same place; the other lots get filler whose archetypes depend on the level (city
+  classes 1 Landfall .. 5 Metropolis, each district type its own set), filling a larger share of
+  the lots with every level. A landmark fits within `LANDMARK_HALF` (city, 0.26) or
+  `DISTRICT_LANDMARK_HALF` (0.2), a filler within `LOT_HALF` (0.11), base on y = 0, front +z.
+- **Tiers by level** (`LandmarkCtx.tier`: the district level, or `landmarkTier(city level)`):
+  level 1 is a clean, landed early-colony outpost (prefab modules, pods, domes, solar sails,
+  landing legs; never a scrapyard), level 2 the finished version, level 3 adds extras (a second
+  tower, holograms, drones, light rings). Every building model branches on `tier`.
 - **Colors come from the palette** (`render/models/palette.ts`): a `ModelPalette` (primary,
   secondary, accent, glow) is turned into `Tones` (`hull`, `frame`, `accent`, `glow`, `worn`,
   …) and every model paints with those, so a faction's colors change every model at once.
@@ -479,10 +500,10 @@ structure gets its model the same way, at the same level of detail:
   colors that mean something stay fixed (plants, molten metal, water, red warning beacons, the
   building's / district's / upgrade's own `color` as a small marker). Cache keys include
   `paletteKey`.
-- **Upgrades are visible:** every upgrade has a model in `UPGRADE_MODELS`
-  (`render/models/upgrades.ts`), drawn in plate coordinates in its gap (`gapAngles(slots)[i]`
-  for upgrade slot i) or around the rim. Structure upgrades show the structure (wall ring,
-  turret); boosts show the machines doing the work (drones, haulers, a fusion core).
+- **Everything built is visible:** the former upgrades are buildings with their own models:
+  the perimeter wall is a wall along the outline of the walled cells (`render/walls.ts`, joined
+  with neighboring walled sites, a city's included), a turret a turret, boosts
+  show the machines doing the work (drones, haulers, a fusion core).
 
 - **No downloaded model files** (glTF, OBJ, textures) for structures. Everything is primitives
   (`box`, `cyl`, `cone`, `sphere`, `dome`, `torus`, `disc`, `quad`, `rock`, `strut`, `beam`,
@@ -509,17 +530,10 @@ structure gets its model the same way, at the same level of detail:
     bobbing while it circles).
     All animation runs on the shared `MODEL_TIME` clock (GPU for lights and particles, one
     transform per part on the CPU); each instance gets a seed so copies never move in sync.
-- **Fit the slot:** a building stands on y = 0 at its slot center with its front towards +z
-  (Structures turns it to face the district center) and stays within 0.24 model units of the
-  slot center. A district plate keeps the center (units stand there, r < 0.17), the slot pads
-  and the paths between them clear, and places its dressing in the gaps between slots
-  (`gapAngles`), so it works for any slot count. Upgrades use the gaps, so plate dressing
-  stays low and out of their way.
-- **Cheap:** models are built once per type, level and palette and cached (`buildingModel(id,
-level, palette)`, `districtModel(id, slots, level, palette)`, `upgradeModel(id, angle,
-palette)`) and
-  shared by all instances; never rebuild geometry per frame or per render. Keep particle
-  counts small (tens per emitter).
+- **Cheap:** a city or district is one merged `ModelSpec` (`cityModel`, `districtModel`),
+  built once per cell, level, building list and palette and cached; a landmark's or filler's
+  moving parts and emitters are routed through `onLot` into the site's spec. Never rebuild
+  geometry per frame or per render. Keep particle counts small (tens per emitter).
 - Visual only: models never read or change game rules (they may read static data such as a
   building's color). Check new models up close in the district view and from the normal globe
   view before finishing.
@@ -628,7 +642,7 @@ downloaded model files). Code lives in `apps/web/src/render/units/`.
   obstacle kind gets an id in `BattleObstacleId` (types.ts) and an `ObstacleDef` in `OBSTACLES`
   (cover 1/2, sight clear/thick/block). A new `TerrainId` or `FeatureId` won't compile until it
   has a row.
-- Districts, buildings and upgrades get their own `PATCH_RULES` tables in slice 3: keep battle
+- Districts and buildings have their own `PATCH_RULES` tables: keep battle
   bonuses as data there, never as special cases in `battle/resolve.ts`.
 - New tactical stats for a unit type go in its `UnitDef.tactical` block.
 - It changes battles: add tests (`battle/*.test.ts`) and bump `SIM_VERSION`.

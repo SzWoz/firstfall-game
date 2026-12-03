@@ -10,8 +10,8 @@ import type { BuildingId, DistrictId, Resources, UnitTypeId } from '../types';
 export interface BuildingDef {
   id: BuildingId;
   name: string;
-  /** Where it can stand: in a city, or in districts of these types. */
-  site: 'city' | readonly DistrictId[];
+  /** Where it can stand: only in a city, or in these district types (and `'city'`: cities too). */
+  site: 'city' | readonly (DistrictId | 'city')[];
   description: string;
   color: string;
   /** Lowest level of the site (city or district) it can be queued at. */
@@ -151,8 +151,9 @@ export const BUILDINGS: Record<BuildingId, BuildingDef> = {
     ...base,
     id: 'perimeterWall',
     name: 'Perimeter Wall',
-    site: ALL,
-    description: 'Armored wall segments and a shield fence around the district.',
+    site: [...ALL, 'city'],
+    description:
+      'Armored wall segments and a shield fence around the site; walls of neighboring sites join.',
     color: '#94a3b8',
     minLevel: 2,
     cost: { materials: 12 },
@@ -297,7 +298,7 @@ export const BUILDING_IDS = Object.keys(BUILDINGS) as BuildingId[];
 
 /** Can this building stand in a district of this type (`'city'`: in a city)? */
 export function buildingFits(def: BuildingDef, site: DistrictId | 'city'): boolean {
-  return def.site === 'city' ? site === 'city' : site !== 'city' && def.site.includes(site);
+  return def.site === 'city' ? site === 'city' : def.site.includes(site);
 }
 
 /** Buildings that can stand in a city or a district of this type, in definition order. */

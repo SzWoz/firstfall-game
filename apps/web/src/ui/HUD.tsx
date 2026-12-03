@@ -9,6 +9,7 @@ import { Icon } from './icons';
 import { LogPanel } from './LogPanel';
 import { SelectionPanel } from './SelectionPanel';
 import { TopBar } from './TopBar';
+import { TurnReport } from './TurnReport';
 
 function MessageToast() {
   const message = useGameStore((s) => s.message);
@@ -79,6 +80,7 @@ export function HUD() {
       )}
       <EndTurn>{view === 'planet' && !inDistrict && <BuildDock />}</EndTurn>
       <TurnBanner />
+      {view !== 'battle' && <TurnReport />}
       <MessageToast />
       <MilestoneBanner />
     </div>

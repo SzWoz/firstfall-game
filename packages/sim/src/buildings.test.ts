@@ -46,7 +46,8 @@ describe('building data', () => {
   it('every building has a site, a level, work and known resources', () => {
     for (const id of BUILDING_IDS) {
       const b = BUILDINGS[id];
-      if (b.site !== 'city') for (const d of b.site) expect(DISTRICTS[d]).toBeDefined();
+      if (b.site !== 'city')
+        for (const d of b.site) if (d !== 'city') expect(DISTRICTS[d]).toBeDefined();
       expect(b.minLevel).toBeGreaterThanOrEqual(1);
       expect(b.work).toBeGreaterThan(0);
       for (const k of [
@@ -168,6 +169,16 @@ describe('building effects', () => {
     s.cities[0]?.buildings.push('shieldPylon');
     expect(unitDefense(s, inDistrict)).toBe(d0 + BUILDINGS.perimeterWall.defense);
     expect(unitDefense(s, inCity)).toBe(c0 + BUILDINGS.shieldPylon.defense);
+  });
+
+  it('a city can build a perimeter wall: it guards every city cell', () => {
+    const s = makeTestState();
+    const unit = addUnit(s, 'marine', neighbors(s, cityPos(s))[1] as CellId);
+    const before = unitDefense(s, unit);
+    s.cities[0]?.buildings.push('perimeterWall');
+    expect(unitDefense(s, unit)).toBe(before + BUILDINGS.perimeterWall.defense);
+    expect(buildingsFor('city').map((b) => b.id)).toContain('perimeterWall');
+    expect(buildingsFor('farm').map((b) => b.id)).toContain('perimeterWall');
   });
 
   it('unit capacity comes from districts, district and city buildings', () => {

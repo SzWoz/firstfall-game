@@ -22,7 +22,7 @@ export interface FillCtx {
   part: (at: V3, anim: Anim, build: (b: ModelBuilder) => void) => void;
 }
 
-type Filler = (b: ModelBuilder, c: FillCtx) => number;
+export type Filler = (b: ModelBuilder, c: FillCtx) => number;
 
 // ---------------------------------------------------------------------------------------------
 // Shared bits
@@ -33,7 +33,7 @@ export function beacon(b: ModelBuilder, at: V3, speed = 0.6) {
 }
 
 /** Lit floor bands around a prism of `sides` (radius `r`) from y0 to y1, every `step`. */
-function prismBands(
+export function prismBands(
   b: ModelBuilder,
   t: Tones,
   sides: number,
@@ -59,7 +59,7 @@ function prismBands(
 }
 
 /** Lit floor bands around a box [w, d] from y0 to y1. */
-function boxBands(
+export function boxBands(
   b: ModelBuilder,
   t: Tones,
   w: number,
@@ -80,7 +80,14 @@ function boxBands(
 }
 
 /** A thin glowing ring around something round. */
-function glowRing(b: ModelBuilder, t: Tones, r: number, y: number, speed = 0.4, phase?: number) {
+export function glowRing(
+  b: ModelBuilder,
+  t: Tones,
+  r: number,
+  y: number,
+  speed = 0.4,
+  phase?: number,
+) {
   b.torus('lights', t.glow, r, 0.0035, {
     at: [0, y, 0],
     seg: 28,
@@ -89,7 +96,7 @@ function glowRing(b: ModelBuilder, t: Tones, r: number, y: number, speed = 0.4, 
 }
 
 /** Roof kit: a vent box, an antenna and a beacon on a roof at height `h`. */
-function roofKit(b: ModelBuilder, t: Tones, h: number, span: number) {
+export function roofKit(b: ModelBuilder, t: Tones, h: number, span: number) {
   b.box('metal', t.metal, [span * 0.35, 0.014, span * 0.3], {
     at: [b.range(-span, span) * 0.3, h, b.range(-span, span) * 0.3],
   });

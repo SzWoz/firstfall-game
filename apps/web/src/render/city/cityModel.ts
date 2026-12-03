@@ -31,12 +31,12 @@ const FILL = [0.28, 0.5, 0.7, 0.88, 1];
 /** Lots within this distance of a landmark's lot are cleared for it. */
 const LANDMARK_CLEAR = 0.34;
 /** Lift of streets and plazas above the ground (they sit on it like a thin cast layer). */
-const PAVE_LIFT = 0.012;
+export const PAVE_LIFT = 0.012;
 
 const Y = new Vector3(0, 1, 0);
 
 /** Orientation of a lot: upright along the planet's radius there, turned by its yaw. */
-function lotFrame(layout: CityLayout, at: V3, yaw: number) {
+export function lotFrame(layout: CityLayout, at: V3, yaw: number) {
   const up = new Vector3(
     at[0] - layout.core[0],
     at[1] - layout.core[1],
@@ -55,7 +55,7 @@ function lotFrame(layout: CityLayout, at: V3, yaw: number) {
 }
 
 /** Draws `build` on a lot frame, routing its parts and emitters through the city builder. */
-function onLot(
+export function onLot(
   b: ModelBuilder,
   layout: CityLayout,
   at: V3,
@@ -81,7 +81,7 @@ function onLot(
 }
 
 /** A ribbon of `half` width along `path`, draped on the ground, with skirts into it. */
-function street(layout: CityLayout, path: V3[], half: number, lift: number): BufferGeometry {
+export function street(layout: CityLayout, path: V3[], half: number, lift: number): BufferGeometry {
   const pos: number[] = [];
   const left: V3[] = [];
   const right: V3[] = [];
@@ -119,7 +119,7 @@ function street(layout: CityLayout, path: V3[], half: number, lift: number): Buf
 }
 
 /** A plaza draped on the ground from its sampled rings (center fan + rings + skirt). */
-function plazaGeometry(center: V3, rings: V3[][], lift: number): BufferGeometry {
+export function plazaGeometry(center: V3, rings: V3[][], lift: number): BufferGeometry {
   const pos: number[] = [];
   const up = (p: V3): V3 => [p[0], p[1] + lift, p[2]];
   const c = up(center);
@@ -216,15 +216,19 @@ function drawGround(b: ModelBuilder, layout: CityLayout, t: Tones, level: number
 }
 
 /** Picks each landmark's lot (build order) and the lots it clears. */
-function placeLandmarks(layout: CityLayout, buildings: readonly BuildingId[]) {
+/**
+ * Picks each landmark's lot, in order: the free lot closest to its preferred ring (0 the
+ * center, 1 the edge) with its whole neighborhood (`clear`) free and fairly level; the lots
+ * around it are cleared for it.
+ */
+export function placeLandmarks<K>(
+  layout: CityLayout,
+  wanted: readonly (readonly [K, number])[],
+  clear: number,
+  minNear = 4,
+) {
   const taken = new Set<number>();
-  const placed: { id: BuildingId | 'lander'; lot: Lot; cleared: Lot[] }[] = [];
-  const wanted: [BuildingId | 'lander', number][] = [
-    ['lander', 0],
-    ...buildings
-      .filter((id) => LANDMARKS[id])
-      .map((id): [BuildingId, number] => [id, LANDMARK_RING[id] ?? 0.5]),
-  ];
+  const placed: { id: K; lot: Lot; cleared: Lot[] }[] = [];
   for (const [id, ring] of wanted) {
     const target = ring * layout.radius;
     let best: Lot | undefined;
@@ -232,10 +236,10 @@ function placeLandmarks(layout: CityLayout, buildings: readonly BuildingId[]) {
     for (const lot of layout.lots) {
       if (taken.has(lot.index)) continue;
       const near = layout.lots.filter(
-        (o) => Math.hypot(o.at[0] - lot.at[0], o.at[2] - lot.at[2]) < LANDMARK_CLEAR,
+        (o) => Math.hypot(o.at[0] - lot.at[0], o.at[2] - lot.at[2]) < clear,
       );
       // A landmark needs its whole neighborhood free and fairly level.
-      if (near.some((o) => taken.has(o.index)) || near.length < 4) continue;
+      if (near.some((o) => taken.has(o.index)) || near.length < minNear) continue;
       const lo = Math.min(...near.map((o) => o.low));
       const hi = Math.max(...near.map((o) => o.high));
       const score = Math.abs(lot.dist - target) + (hi - lo) * 2 + lot.r[1] * 0.12;
@@ -247,7 +251,7 @@ function placeLandmarks(layout: CityLayout, buildings: readonly BuildingId[]) {
     if (!best) continue;
     const pick = best;
     const cleared = layout.lots.filter(
-      (o) => Math.hypot(o.at[0] - pick.at[0], o.at[2] - pick.at[2]) < LANDMARK_CLEAR,
+      (o) => Math.hypot(o.at[0] - pick.at[0], o.at[2] - pick.at[2]) < clear,
     );
     for (const o of cleared) taken.add(o.index);
     placed.push({ id, lot: pick, cleared });
@@ -256,7 +260,7 @@ function placeLandmarks(layout: CityLayout, buildings: readonly BuildingId[]) {
 }
 
 /** A foundation pad sunk into the ground under a footprint of half size `half`. */
-function foundation(
+export function foundation(
   g: ModelBuilder,
   color: ReturnType<typeof mix>,
   lot: { low: number; high: number; at: V3 },
@@ -287,7 +291,13 @@ function buildCity(
 
   // Landmarks: the lander, then the city buildings in build order.
   const tier = landmarkTier(level);
-  const { placed, taken } = placeLandmarks(layout, city.buildings);
+  const wanted: [BuildingId | 'lander', number][] = [
+    ['lander', 0],
+    ...city.buildings
+      .filter((id) => LANDMARKS[id])
+      .map((id): [BuildingId, number] => [id, LANDMARK_RING[id] ?? 0.5]),
+  ];
+  const { placed, taken } = placeLandmarks(layout, wanted, LANDMARK_CLEAR);
   for (const { id, lot, cleared } of placed) {
     const model = id === 'lander' ? colonyLander : LANDMARKS[id];
     if (!model) continue;

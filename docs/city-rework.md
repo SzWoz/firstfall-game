@@ -250,3 +250,26 @@ rejected, no migration):
   ground from the lowest to the highest point under it; streets are draped ribbons with skirts.
   Units on city cells stand on the plaza height (`CITY_PLAZA_HEIGHT`). Trees and other decor
   stay off all 7 city cells.
+
+## As built (slice 2 rest and slice 4: district models)
+
+- `ui/TurnReport.tsx`: after a turn, a short list under the top bar of what completed or grew
+  (buildings, districts, district levels, trained units, city pop and level, starvation), a
+  read-only diff of the two states.
+- `apps/web/src/render/district/`: districts use the city's lot generator on their hex
+  (`districtLayout`): lots spill a little into free neighbor cells, one access street leads
+  towards the city, the middle stays clear for units (no plate, units stand on the ground). The
+  district's core takes the lot nearest the middle, buildings follow in build order on their
+  preferred ring (one lot each, drawn at 0.85 scale so filler packs in around them), filler of
+  the district's style fills 60 / 85 / 100 % of the lots by level, every structure on a sunk
+  foundation, no ground discs. Farm, mine and barracks filler and buildings are solid volumes in
+  the habitat style (grow halls, vertical farms, processing blocks, silos, conveyor galleries,
+  drill towers, barracks blocks, hangars, sentry towers; the auto haulers are a depot with
+  hover haulers and a gantry crane).
+- Perimeter walls (`render/walls.ts`): a city can build one too (sim, `SIM_VERSION` 17; it
+  guards all 7 city cells). Every walled cell joins its walled neighbors: one wall runs along
+  the outline of each group, inset a little, with corner towers and gates where a street
+  leaves. A walled district keeps its lots inside the wall.
+- All 13 district buildings have new models with 3 tiers; `models/districts.ts` and
+  `models/upgrades.ts` are gone, `models/buildings.ts` only collects every building's model
+  (`BUILDING_MODELS: Record<BuildingId, Landmark>`) for the battle view.

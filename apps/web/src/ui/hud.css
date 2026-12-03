@@ -1409,3 +1409,47 @@ button.cost-btn small {
   text-transform: none;
   opacity: 0.75;
 }
+
+/* Turn report: what completed or grew in the last turn, under the top bar. */
+.turn-report {
+  position: absolute;
+  top: 76px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  z-index: 5;
+}
+.turn-report-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px;
+  border-radius: var(--radius);
+  font-size: 13px;
+  background: linear-gradient(90deg, rgba(12, 40, 64, 0.9), rgba(8, 22, 40, 0.9));
+  border: 1px solid var(--line-strong);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  box-shadow: 0 10px 24px -12px rgba(0, 0, 0, 0.8);
+  animation: report-in 0.4s var(--ease-out) both;
+}
+.turn-report-item.grow {
+  border-color: rgba(120, 230, 160, 0.55);
+}
+.turn-report-item.warn {
+  border-color: rgba(255, 120, 120, 0.6);
+}
+.turn-report-item.more {
+  opacity: 0.7;
+  font-size: 12px;
+}
+@keyframes report-in {
+  from {
+    opacity: 0;
+    transform: translateY(-10px);
+  }
+}
