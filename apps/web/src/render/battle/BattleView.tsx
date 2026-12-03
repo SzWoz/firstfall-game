@@ -57,6 +57,7 @@ import {
   ventModel,
   wallSegmentModel,
 } from './structures';
+import { HpBar } from '../HpBar';
 import {
   BATTLE_ELEV_SCALE,
   BATTLE_HEX_SIZE,
@@ -385,16 +386,7 @@ function Figure({
           <meshBasicMaterial color="#facc15" />
         </mesh>
       )}
-      <group position={[0, 1.35, 0]}>
-        <mesh>
-          <boxGeometry args={[0.9, 0.1, 0.1]} />
-          <meshBasicMaterial color="#1f2937" />
-        </mesh>
-        <mesh position={[-0.45 + 0.45 * frac, 0, 0.01]} scale={[frac, 1, 1]}>
-          <boxGeometry args={[0.9, 0.11, 0.11]} />
-          <meshBasicMaterial color={frac > 0.5 ? '#22c55e' : frac > 0.25 ? '#eab308' : '#ef4444'} />
-        </mesh>
-      </group>
+      <HpBar frac={frac} y={1.35} width={0.9} height={0.1} />
     </group>
   );
 }

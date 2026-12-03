@@ -4,6 +4,7 @@ import { useFrame } from '@react-three/fiber';
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Quaternion, Vector3, type Group } from 'three';
 import { useGameStore } from '../store/gameStore';
+import { HpBar } from './HpBar';
 import { CLICK_DRAG_TOLERANCE } from './input';
 import type { Anchor } from './planet/geometry';
 import type { AnimationId } from './units/animations';
@@ -139,7 +140,7 @@ export function UnitMesh({
           facing={anim.facing}
         />
         <UnitRings selected={selected} engaged={engaged} exhausted={exhausted} />
-        <HpBar frac={hpFrac} />
+        <HpBar frac={hpFrac} y={0.78} width={0.6} height={0.07} />
       </group>
     </MapPlacement>
   );
@@ -222,20 +223,5 @@ function UnitRings({
         </mesh>
       )}
     </>
-  );
-}
-
-function HpBar({ frac }: { frac: number }) {
-  return (
-    <group position={[0, 0.78, 0]}>
-      <mesh>
-        <boxGeometry args={[0.6, 0.06, 0.06]} />
-        <meshBasicMaterial color="#1f2937" />
-      </mesh>
-      <mesh position={[-0.3 + 0.3 * frac, 0, 0.01]} scale={[frac, 1, 1]}>
-        <boxGeometry args={[0.6, 0.07, 0.07]} />
-        <meshBasicMaterial color={frac > 0.5 ? '#22c55e' : frac > 0.25 ? '#eab308' : '#ef4444'} />
-      </mesh>
-    </group>
   );
 }
