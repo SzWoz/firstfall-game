@@ -504,13 +504,18 @@ downloaded model files). Code lives in `apps/web/src/render/units/`.
   never move in sync. `ONE_SHOT` gives the one-shot lengths (attacks, hurt, block, death);
   after one the squad falls back to its rest state (`idle` or `cover`). Clips cross-fade.
   Fewer figures stand as hp drops (`hpFrac`); fallen figures play `death` and sink away.
-- **Look:** marines are poor, mass-produced conscripts, not power armor: sealed environment
-  suits with ribbed rubber joints, faceted vacuum helmets with a glowing visor strip (palette
-  `glow`) and a rebreather jaw whose hoses run to a compact life-support pack with status LEDs,
-  worn and mismatched angular armor plates (issue / scavenged / repainted pauldrons, different
-  shin guards, old-pattern or taped helmets), and coil rifles with a glowing power cell, copper
-  coils and a hex emitter (one heavy variant with a drum cell). The leader has a long blinking
-  antenna, a headlamp and a hovering holo drone; faction accents come from the palette. The
+- **Look:** marines are mass-produced, worn line troopers in two-tone armor: light hull plates
+  (palette `hull`, scuffed, some worn replacements) with faction-accent stripes and panels over
+  a dark flexible undersuit (`frame`) seen at the joints and waist. A big rounded-angular
+  helmet encloses the head: a dark wrap-around visor with a lit HUD line (`glow`), a raised
+  accent crest ridge, ear pods and a sensor lens on one side, over a ribbed metal neck seal with
+  hoses. Chunky faceted chest and back shells and layered abdomen plates, large rounded
+  pauldrons, thick bracers with accent bands and ribbed cuffs, bulky gauntlets with segmented
+  fingers, a heavy utility belt (pouches, a console module, a medical pouch with a red cross),
+  thigh, knee and shin plates, armored boots, a compact life-support pack with LEDs, and a
+  long dark rifle with an integrated scope and a long shroud (one heavy variant with a drum
+  cell). Per-figure variety: old faceted helmets, tape, mismatched pauldrons and shins, slung
+  kit. The leader has a long blinking antenna, a headlamp and a hovering holo drone. The
   crawler brood is five original aliens of different sizes and color schemes: an eyeless head
   with a split jaw and membrane frills, sensory stalks with lit bulbs, lopsided chitin shells, a
   translucent dorsal sail, a glowing sac and veins, raptorial sickle arms and six many-jointed
