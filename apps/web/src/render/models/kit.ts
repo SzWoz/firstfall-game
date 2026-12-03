@@ -847,10 +847,6 @@ export class ModelBuilder {
    * trim, a pod with its lights. Moving parts and emitters inside it are not supported.
    */
   group(o: Place, build: (b: ModelBuilder) => void): this {
-    const sub = new ModelBuilder(Math.floor(this.rand() * 1e9));
-    build(sub);
-    if (sub.partSpecs.length || sub.emitterSpecs.length)
-      throw new Error('ModelBuilder.group: parts and emitters are not supported');
     tmpE.set(...(o.rot ?? [0, 0, 0]));
     tmpQ.setFromEuler(tmpE);
     const m = new Matrix4().compose(
@@ -858,6 +854,15 @@ export class ModelBuilder {
       tmpQ,
       tmpS.set(...(o.scale ?? [1, 1, 1])),
     );
+    return this.transform(m, build);
+  }
+
+  /** Like `group`, but placed by any matrix (e.g. a scale across an axis). */
+  transform(m: Matrix4, build: (b: ModelBuilder) => void): this {
+    const sub = new ModelBuilder(Math.floor(this.rand() * 1e9));
+    build(sub);
+    if (sub.partSpecs.length || sub.emitterSpecs.length)
+      throw new Error('ModelBuilder.group: parts and emitters are not supported');
     for (const l of LAYERS) {
       for (const g of sub.geos[l]) {
         g.applyMatrix4(m);

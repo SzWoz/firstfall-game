@@ -514,7 +514,9 @@ downloaded model files). Code lives in `apps/web/src/render/units/`.
   never move in sync. `ONE_SHOT` gives the one-shot lengths (attacks, hurt, block, death);
   after one the squad falls back to its rest state (`idle` or `cover`). Clips cross-fade.
   Fewer figures stand as hp drops (`hpFrac`); fallen figures play `death` and sink away.
-- **Look:** marines are mass-produced, worn line troopers in two-tone armor: light hull plates
+- **Look:** marines are stocky, heavy, mass-produced and worn line troopers in two-tone armor (the parts are
+  authored slim and reshaped per bone by `shapes()` in `marine.ts`: shorter legs and torso, wider and deeper
+  torso and hips, thicker limbs, a slightly smaller helmet): light hull plates
   (palette `hull`, scuffed, some worn replacements) with faction-accent stripes and panels over
   a dark flexible undersuit (`frame`) seen at the joints and waist. A big rounded-angular
   helmet encloses the head: a dark wrap-around visor with a lit HUD line (`glow`), a raised
@@ -534,8 +536,12 @@ downloaded model files). Code lives in `apps/web/src/render/units/`.
   (superellipse sections along a path), `hose` (spline tube), `plate` (chamfered extruded
   outline), `bbox` (chamfered box) and `group` (a transformed sub-assembly).
 - **Motion:** marines plant their feet with two-bone leg IK (`stance`, `stride`), aim with an
-  analytic arm solver (`solveAim`) and keep the left hand on the gun (`leftArm`); clips add
-  breathing, weight shifts, recoil, a stagger, a brace, a kneel-and-peek and a toppling death.
+  analytic arm solver (`solveAim`) and keep the left hand on the gun (`leftArm`). They move
+  like trained soldiers: idle is a combat-ready stance (knees bent, feet staggered, rifle at
+  low ready, each figure sweeping its own sector, one on a knee), the battle walk a crouched
+  advance with the rifle shouldered and no bob, the map walk a patrol at low ready; they fire
+  in controlled bursts from a bladed stance or a knee, kneel and peek from cover, brace behind
+  the rifle, stagger when hit and collapse heavily. The squad stands in a loose wedge.
   Crawlers walk an alternating tripod gait with body bob, abdomen lag and stalk bounce, coil
   and lunge with a bite, shudder when hit and flip over to die. Per-figure seeds keep every
   figure out of sync.

@@ -86,8 +86,8 @@ interface Kit {
 /** Formation (meters, front +z) and gear of the five figures; index 0 is the leader. */
 const SQUAD: { at: V3; s: number; kit: Kit }[] = [
   {
-    at: [0, 0, 0.45],
-    s: 1.02,
+    at: [0.05, 0, 0.78],
+    s: 1.122,
     kit: {
       lead: true,
       helmet: 'issue',
@@ -100,8 +100,8 @@ const SQUAD: { at: V3; s: number; kit: Kit }[] = [
     },
   },
   {
-    at: [-0.62, 0, 0.05],
-    s: 0.97,
+    at: [-0.95, 0, 0.18],
+    s: 1.067,
     kit: {
       helmet: 'old',
       pauldrons: ['scav', 'issue'],
@@ -115,8 +115,8 @@ const SQUAD: { at: V3; s: number; kit: Kit }[] = [
     },
   },
   {
-    at: [0.64, 0, -0.02],
-    s: 1.04,
+    at: [0.98, 0, 0.0],
+    s: 1.144,
     kit: {
       helmet: 'issue',
       pauldrons: ['issue', 'paint'],
@@ -129,8 +129,8 @@ const SQUAD: { at: V3; s: number; kit: Kit }[] = [
     },
   },
   {
-    at: [-0.32, 0, -0.6],
-    s: 1.0,
+    at: [-0.42, 0, -0.85],
+    s: 1.1,
     kit: {
       helmet: 'issue',
       tape: true,
@@ -144,8 +144,8 @@ const SQUAD: { at: V3; s: number; kit: Kit }[] = [
     },
   },
   {
-    at: [0.36, 0, -0.56],
-    s: 0.95,
+    at: [0.56, 0, -0.92],
+    s: 1.045,
     kit: {
       helmet: 'old',
       tape: true,
@@ -276,11 +276,24 @@ function band(b: ModelBuilder, color: string, from: V3, dir: V3, r: [number, num
 // ---------------------------------------------------------------------------------------------
 // Skeleton layout (figure meters, front +z)
 
-const HIPS: V3 = [0, 0.96, 0];
+const HIPS: V3 = [0, 0.86, 0];
 const LEG = 0.41;
 const SHIN = 0.39;
 const SHOULDER_L: V3 = [-0.205, 0.385, 0];
 const SHOULDER_R: V3 = [0.205, 0.385, 0];
+
+// Build: the parts are authored at slim proportions and reshaped per bone (`shapes`) into a
+// stocky armored trooper: shorter legs and torso, a wider, deeper torso and hips, thicker
+// limbs and a slightly smaller helmet. Bone positions follow their parent's shape.
+const LEG_K = 0.36 / LEG;
+const SHIN_K = 0.34 / SHIN;
+const TORSO_S: V3 = [1.2, 0.9, 1.22];
+const HIPS_S: V3 = [1.2, 1, 1.2];
+/** Effective (reshaped) segment lengths and shoulder joints, for the IK and aim solvers. */
+const LEG_E = LEG * LEG_K;
+const SHIN_E = SHIN * SHIN_K;
+const SHOULDER_LE: V3 = [SHOULDER_L[0] * TORSO_S[0], SHOULDER_L[1] * TORSO_S[1], 0];
+const SHOULDER_RE: V3 = [SHOULDER_R[0] * TORSO_S[0], SHOULDER_R[1] * TORSO_S[1], 0];
 /** Right arm: elbow by the side, the hand on the rifle's grip (arm space). */
 const ELBOW_R: V3 = [0.0, -0.27, -0.06];
 const HAND_R: V3 = [-0.12, -0.29, 0.16];
@@ -1481,7 +1494,7 @@ function gun(f: FigureBuilder<R>, c: Colors, k: Kit) {
 }
 
 function drone(f: FigureBuilder<R>, c: Colors, k: Kit) {
-  f.bone('drone', null, [0.34, 2.02, 0.12], (b) => {
+  f.bone('drone', null, [0.34, 1.86, 0.12], (b) => {
     if (!k.lead) return;
     // A small holo drone: faceted body, two ducted rotors, a sensor eye and a holo chevron.
     b.prism('body', c.hull, 6, 0.06, 0.04, { at: [0, -0.02, 0], rTop: 0.04 });
@@ -1535,7 +1548,11 @@ function leftElbow(
 ): Vector3 {
   boneMatrix(
     mArmR,
-    [SHOULDER_R[0] - SHOULDER_L[0], SHOULDER_R[1] - SHOULDER_L[1], SHOULDER_R[2] - SHOULDER_L[2]],
+    [
+      SHOULDER_RE[0] - SHOULDER_LE[0],
+      SHOULDER_RE[1] - SHOULDER_LE[1],
+      SHOULDER_RE[2] - SHOULDER_LE[2],
+    ],
     [0, 0, 0],
     armR,
     armOff,
@@ -1558,11 +1575,73 @@ function leftElbow(
 }
 const ELBOW_L_DIR = new Vector3(...ELBOW_L).normalize();
 
+const scaleM = (v: V3) => new Matrix4().makeScale(v[0], v[1], v[2]);
+
+/** Scales by `k` across the axis from the origin along `dir` (thicker limbs, same length). */
+function across(dir: V3, k: number): Matrix4 {
+  const q = new Quaternion().setFromUnitVectors(
+    new Vector3(0, 1, 0),
+    new Vector3(...dir).normalize(),
+  );
+  const r = new Matrix4().makeRotationFromQuaternion(q);
+  return r
+    .clone()
+    .multiply(scaleM([k, 1, k]))
+    .multiply(r.invert());
+}
+
+/** The reshaping of every bone's geometry (bone space); see LEG_K etc. */
+function shapes(): Partial<Record<R, Matrix4>> {
+  const legS = scaleM([1.24, LEG_K, 1.22]);
+  const shinS = scaleM([1.24, SHIN_K, 1.22]);
+  const bootS = scaleM([1.2, 1.05, 1.06]);
+  const foreR: V3 = [HAND_R[0] - ELBOW_R[0], HAND_R[1] - ELBOW_R[1], HAND_R[2] - ELBOW_R[2]];
+  const foreL: V3 = [
+    HAND_L[0] - ELBOW_L_GUN[0],
+    HAND_L[1] - ELBOW_L_GUN[1],
+    HAND_L[2] - ELBOW_L_GUN[2],
+  ];
+  return {
+    hips: scaleM(HIPS_S),
+    legL: legS,
+    legR: legS,
+    kneeL: shinS,
+    kneeR: shinS,
+    footL: bootS,
+    footR: bootS,
+    torso: scaleM(TORSO_S),
+    pack: scaleM([1.12, 0.9, 1.15]),
+    head: scaleM([0.9, 0.9, 0.9]),
+    armL: across(ELBOW_L, 1.24),
+    armR: across(ELBOW_R, 1.24),
+    foreL: across(foreL, 1.2),
+    foreR: across(foreR, 1.2),
+  };
+}
+
+/** A figure builder that reshapes each bone's geometry and places bones in shaped parents. */
+function shaped(f: FigureBuilder<R>, shape: Partial<Record<R, Matrix4>>): FigureBuilder<R> {
+  const out: FigureBuilder<R> = {
+    bone: (role, parent, at, draw, o) => {
+      const pm = shape[parent ?? 'root'];
+      const p = pm ? new Vector3(...at).applyMatrix4(pm) : new Vector3(...at);
+      const m = shape[role];
+      f.bone(role, parent, [p.x, p.y, p.z], m ? (b) => b.transform(m, draw) : draw, o);
+      return out;
+    },
+    range: (a, b) => f.range(a, b),
+    chance: (pr) => f.chance(pr),
+  };
+  return out;
+}
+
 function buildMarines(t: Tones) {
   const c = colors(t);
   const rig = new RigBuilder<R>(ROLES, 4242);
+  const shape = shapes();
   SQUAD.forEach(({ at, s, kit }) => {
-    rig.figure('root', at, s, (f) => {
+    rig.figure('root', at, s, (f0) => {
+      const f = shaped(f0, shape);
       pelvis(f, c, kit);
       leg(f, c, kit, 0);
       leg(f, c, kit, 1);
@@ -1641,7 +1720,7 @@ function solveAim(hand: V3, pole: V3): { arm: V3; fore: V3; gun: V3 } {
   const twist = new Quaternion().setFromEuler(new Euler(0, AIM_TWIST, 0));
   const untwist = twist.clone().invert();
   // Into twisted torso space, then arm space.
-  const h = new Vector3(...hand).applyQuaternion(untwist).sub(new Vector3(...SHOULDER_R));
+  const h = new Vector3(...hand).applyQuaternion(untwist).sub(new Vector3(...SHOULDER_RE));
   const a = new Vector3(...ELBOW_R).length();
   const f0 = new Vector3(HAND_R[0] - ELBOW_R[0], HAND_R[1] - ELBOW_R[1], HAND_R[2] - ELBOW_R[2]);
   const bl = f0.length();
@@ -1671,7 +1750,7 @@ function solveAim(hand: V3, pole: V3): { arm: V3; fore: V3; gun: V3 } {
 }
 
 /** The aiming pose: grip hand in front of the right shoulder, the sights at eye level. */
-const AIM = solveAim([0.105, 0.395, 0.37], [0.6, -1, -0.2]);
+const AIM = solveAim([0.15, 0.36, 0.37], [0.6, -1, -0.2]);
 
 /**
  * Rifle raised to the shoulder: 0 = low ready, 1 = aiming along the facing (the stock in the
@@ -1685,25 +1764,36 @@ function aim(p: P, k: number) {
     .addRot('head', 0.12 * k, -AIM_TWIST * 0.85 * k, 0.14 * k);
 }
 
-/** Shots within [from, to): a muzzle flash and a recoil kick that settles before the next. */
-function fire(p: P, t: number, from: number, to: number, period: number) {
-  if (t < from || t >= to + period) return;
-  const n = Math.floor((t - from) / period);
-  const shotT = t - from - n * period;
-  if (from + n * period >= to) return;
-  const kick = Math.exp(-shotT * 18) * ramp(shotT, 0, 0.015);
-  if (shotT < 0.06) p.scale('flash', 1.1 + 0.6 * Math.sin(t * 97) * Math.sin(t * 41));
-  p.addRot('gun', -0.16 * kick)
-    .addOff('gun', 0, 0.004 * kick, -0.035 * kick)
-    .addRot('foreR', -0.08 * kick)
-    .addRot('armR', -0.04 * kick)
-    .addRot('torso', -0.05 * kick, 0.02 * kick)
-    .addRot('head', -0.05 * kick)
-    .addOff('hips', 0, 0, -0.012 * kick);
+/** One shot `st` seconds ago: a muzzle flash and a recoil kick into the shoulder. */
+function kick(p: P, t: number, st: number) {
+  const k = Math.exp(-st * 18) * ramp(st, 0, 0.015);
+  if (st < 0.05) p.scale('flash', 1.1 + 0.6 * Math.sin(t * 97) * Math.sin(t * 41));
+  p.addRot('gun', -0.14 * k)
+    .addOff('gun', 0, 0.004 * k, -0.03 * k)
+    .addRot('foreR', -0.07 * k)
+    .addRot('armR', -0.04 * k)
+    .addRot('torso', -0.045 * k, 0.02 * k)
+    .addRot('head', -0.04 * k)
+    .addOff('hips', 0, 0, -0.01 * k);
+}
+
+/**
+ * Controlled bursts within [from, to): `n` shots `rate` apart, then a pause of `gap` to bring
+ * the muzzle back on target.
+ */
+function bursts(p: P, t: number, from: number, to: number, n: number, rate: number, gap: number) {
+  if (t < from) return;
+  const cyc = n * rate + gap;
+  const u = t - from;
+  const b = Math.floor(u / cyc);
+  const v = u - b * cyc;
+  const shot = Math.min(n - 1, Math.floor(v / rate));
+  if (from + b * cyc + shot * rate >= to) return;
+  kick(p, t, v - shot * rate);
 }
 
 /** Hip joint height above the ankle with the leg straight. */
-const HIP_H = LEG + SHIN;
+const HIP_H = LEG_E + SHIN_E;
 
 /**
  * Two-bone solve of one leg: the ankle at `z` ahead of the hip joint and `y` above its rest
@@ -1716,9 +1806,9 @@ function legIK(p: P, side: 0 | 1, z: number, y: number, drop: number, pitch: num
   const foot: R = side === 0 ? 'footL' : 'footR';
   const h = HIP_H - drop - y;
   const d = Math.min(Math.hypot(h, z), HIP_H - 1e-4);
-  const c2 = (d * d - LEG * LEG - SHIN * SHIN) / (2 * LEG * SHIN);
+  const c2 = (d * d - LEG_E * LEG_E - SHIN_E * SHIN_E) / (2 * LEG_E * SHIN_E);
   const k = Math.acos(Math.max(-1, Math.min(1, c2)));
-  const phi = Math.atan2(z, h) + Math.atan2(SHIN * Math.sin(k), LEG + SHIN * Math.cos(k));
+  const phi = Math.atan2(z, h) + Math.atan2(SHIN_E * Math.sin(k), LEG_E + SHIN_E * Math.cos(k));
   const t1 = -phi - pitch;
   p.addRot(leg, t1)
     .addRot(knee, k)
@@ -1761,22 +1851,31 @@ function footCycle(ph: number, step: number, lift: number): [number, number, num
  * A walking stride at phase `ph`: feet on proper step cycles (solved per leg), hips bobbing low
  * at double support, pelvis turning with the leading leg, torso and arms countering it.
  */
-function stride(p: P, ph: number, step: number, lift: number, drop = 0.02) {
+function stride(p: P, ph: number, step: number, lift: number, drop = 0.02, bobK = 1, swayK = 1) {
   const [lz, ly, lt] = footCycle(ph, step, lift);
   const [rz, ry, rt] = footCycle(ph + PI, step, lift);
-  const bob = 0.022 * (0.5 + 0.5 * Math.cos(2 * ph));
+  const bob = 0.022 * bobK * (0.5 + 0.5 * Math.cos(2 * ph));
   const yaw = 0.11 * Math.cos(ph);
   stance(p, drop + bob, [lz, ly], [rz, ry], 0, [lt, rt]);
+  // The pelvis turns with the leading leg; the torso counters it (fully when `swayK` is 0, so
+  // a rifle at the shoulder stays on target).
   p.addRot('hips', 0, yaw, 0.04 * Math.sin(ph))
-    .addRot('torso', 0, -1.3 * yaw, -0.035 * Math.sin(ph))
-    .addRot('head', 0, 0.3 * yaw, 0.015 * Math.sin(ph))
+    .addRot('torso', 0, -yaw - 0.3 * swayK * yaw, -0.035 * swayK * Math.sin(ph))
+    .addRot('head', 0, 0.3 * swayK * yaw, 0.015 * swayK * Math.sin(ph))
     .addRot('pack', 0.06 * Math.sin(2 * ph - 0.9))
     .addRot('ant', 0.12 * Math.sin(2 * ph - 1.6), 0, 0.06 * Math.sin(ph - 1));
 }
 
-/** Per-figure stance (yaw, a step aside) and the leader's drone, which hovers in every clip. */
-function personal(p: P, c: ClipCtx) {
-  p.rot('root', 0, (c.seed - 0.5) * 0.45).off('root', (c.seed - 0.5) * 0.1, 0, 0);
+/** The sector each figure watches when the squad halts (yaw), so it covers all round. */
+const SECTOR = [0, -0.6, 0.65, -1.05, 1.1];
+
+/**
+ * Per-figure facing (its sector, scaled by `sector`, plus a little personal offset), a step
+ * aside, and the leader's drone, which hovers in every clip.
+ */
+function personal(p: P, c: ClipCtx, sector: number) {
+  const yaw = (c.seed - 0.5) * 0.22 + sector * (SECTOR[c.i % SECTOR.length] ?? 0);
+  p.rot('root', 0, yaw).off('root', (c.seed - 0.5) * 0.08, 0, 0);
   const tm = c.time;
   p.off(
     'drone',
@@ -1801,78 +1900,116 @@ function breathe(p: P, c: ClipCtx, k = 1) {
     );
 }
 
-/** Kneeling on the right knee, left foot planted, crouched over the rifle. */
-function kneel(p: P, k: number) {
-  p.addOff('hips', 0, -0.4 * k, -0.04 * k)
-    .addRot('hips', 0.12 * k)
-    .addRot('legL', -1.5 * k, 0, -0.08 * k)
-    .addRot('kneeL', 1.5 * k)
-    .addRot('footL', -0.08 * k)
-    .addRot('legR', 0.05 * k, 0, 0.08 * k)
-    .addRot('kneeR', 1.62 * k)
-    .addRot('footR', 0.65 * k)
-    .addRot('torso', 0.18 * k)
-    .addRot('head', -0.2 * k);
+/**
+ * Combat-ready stance: knees bent and the weight low, feet staggered about shoulder width
+ * (left forward), hips and torso leaning over the rifle.
+ */
+function ready(p: P, k = 1, drop = 0.085) {
+  stance(p, drop * k, [0.13 * k, 0], [-0.11 * k, 0], 0.07 * k, [0, 0.14 * k]);
+  p.addRot('legL', 0, 0, -0.07 * k)
+    .addRot('legR', 0, 0, 0.07 * k)
+    .addRot('footL', 0, 0, 0.07 * k)
+    .addRot('footR', 0, 0, -0.07 * k)
+    .addRot('torso', 0.1 * k)
+    .addRot('head', -0.12 * k);
 }
 
-/** Wraps a clip with the pieces every clip shares. */
-function clip(fn: (p: P, c: ClipCtx) => void) {
+/** Kneeling on the right knee, left foot planted, crouched over the rifle. */
+function kneel(p: P, k: number) {
+  p.addOff('hips', 0, -0.35 * k, -0.04 * k)
+    .addRot('hips', 0.12 * k)
+    .addRot('legL', -1.5 * k, 0, -0.1 * k)
+    .addRot('kneeL', 1.5 * k)
+    .addRot('footL', -0.08 * k)
+    .addRot('legR', 0.05 * k, 0, 0.1 * k)
+    .addRot('kneeR', 1.62 * k)
+    .addRot('footR', 0.65 * k)
+    .addRot('torso', 0.12 * k)
+    .addRot('head', -0.14 * k);
+}
+
+/** Wraps a clip with the pieces every clip shares; `sector` spreads the facings. */
+function clip(fn: (p: P, c: ClipCtx) => void, sector = 0) {
   return (p: P, c: ClipCtx) => {
-    personal(p, c);
+    personal(p, c, sector);
     fn(p, c);
     leftArm(p);
   };
 }
 
+/** Whether a figure takes a knee: when the squad halts (idle) and when it opens fire. */
+const kneelsAtHalt = (c: ClipCtx) => c.i === 3;
+const kneelsToFire = (c: ClipCtx) => c.i === 1 || c.i === 4;
+
 const idle = clip((p, c) => {
   breathe(p, c);
-  const look = wobble(c.time * 0.28, c.seed);
-  p.addRot('head', 0.06 * wobble(c.time * 0.2, c.seed + 3), (c.i === 0 ? 0.7 : 0.45) * look);
-  p.addRot('torso', 0, 0.12 * look);
-  // Weight shifts from one leg to the other: one knee relaxes, the hip drops on that side.
-  const shift = Math.sin(c.time * 0.4 + c.seed * 9);
-  stance(p, 0.02 + 0.012 * Math.abs(shift), [0.03 + 0.02 * c.seed, 0], [-0.03, 0]);
-  p.addRot('hips', 0, 0, 0.04 * shift).addRot('torso', 0, 0, -0.035 * shift);
-  p.addRot(
-    'armR',
-    0.04 * wobble(c.time * 0.45, c.seed + 1),
-    0,
-    0.02 * wobble(c.time * 0.3, c.seed + 5),
-  );
-  // Now and then one of them checks the rifle or glances down the sights.
-  const cyc = (c.time * 0.09 + c.seed * 3.7) % 1;
-  const glance = envelope(cyc * 10, 0.5, 2.4);
-  aim(p, 0.75 * glance);
-});
+  // Each figure sweeps its sector: head first, the torso and rifle following.
+  const sweep = wobble(c.time * 0.22, c.seed);
+  const look = wobble(c.time * 0.31, c.seed + 4);
+  if (kneelsAtHalt(c)) {
+    kneel(p, 1);
+    aim(p, 0.35);
+    p.addRot('torso', 0, 0.3 * sweep).addRot('head', 0.05 * look, 0.25 * sweep);
+    return;
+  }
+  ready(p);
+  // Small weight shifts from foot to foot.
+  const shift = Math.sin(c.time * 0.35 + c.seed * 9);
+  p.addOff('hips', 0.012 * shift, 0, 0)
+    .addRot('hips', 0, 0, 0.03 * shift)
+    .addRot('torso', 0, 0, -0.03 * shift);
+  // Rifle at low ready, both hands on it, muzzle down and forward, sweeping with the eyes.
+  aim(p, 0.36);
+  p.addRot('torso', 0, 0.26 * sweep)
+    .addRot('head', 0.05 * look, 0.24 * sweep + 0.1 * look)
+    .addRot('armR', 0.03 * wobble(c.time * 0.45, c.seed + 1));
+  // Now and then one of them brings the rifle up and checks through the scope.
+  const cyc = (c.time * 0.08 + c.seed * 3.7) % 1;
+  aim(p, 0.75 * envelope(cyc * 9, 0.5, 2.6));
+}, 1);
 
 const walkMap = clip((p, c) => {
-  const ph = c.time * 2 * PI * 1.7 + c.seed * 1.9;
-  stride(p, ph, 0.56, 0.13);
-  p.addRot('torso', 0.06).addRot('head', -0.04, 0.15 * wobble(c.time * 0.4, c.seed));
-  // The rifle bounces with the steps.
-  p.addRot('armR', 0.04 * Math.sin(2 * ph - 0.5)).addRot('foreR', 0.03 * Math.sin(2 * ph - 0.9));
-});
+  // Patrol walk: rifle at low ready, eyes moving, the spacing to the others breathing a little.
+  const ph = c.time * 2 * PI * 1.6 + c.seed * 1.9;
+  stride(p, ph, 0.5, 0.11, 0.05, 0.7, 0.8);
+  p.addRot('torso', 0.1).addRot('head', -0.08, 0.3 * wobble(c.time * 0.3, c.seed));
+  aim(p, 0.3);
+  p.addRot('armR', 0.02 * Math.sin(2 * ph - 0.5)).addRot('foreR', 0.02 * Math.sin(2 * ph - 0.9));
+  p.addOff(
+    'root',
+    0.04 * Math.sin(c.time * 0.27 + c.seed * 4),
+    0,
+    0.06 * Math.sin(c.time * 0.35 + c.seed * 6.3),
+  );
+}, 0.15);
 
 const walkBattle = clip((p, c) => {
-  // Crouched advance, rifle up, short quick steps; the torso stays steady over the sights.
-  const ph = c.time * 2 * PI * 2.2 + c.seed * 1.3;
-  stride(p, ph, 0.42, 0.12, 0.15);
-  p.addRot('torso', 0.3, 0.1 * Math.sin(ph)).addRot('head', -0.4);
-  aim(p, 0.8);
-  p.addRot('armR', 0.02 * Math.sin(2 * ph)).addRot('gun', 0.02 * Math.sin(2 * ph + 1));
-});
+  // Tactical advance: crouched, rifle shouldered and on target, short rolling heel-to-toe
+  // steps with no bob, the torso steady over the hips.
+  const ph = c.time * 2 * PI * 1.8 + c.seed * 1.3;
+  stride(p, ph, 0.34, 0.075, 0.14, 0.12, 0);
+  p.addRot('torso', 0.1).addRot('head', -0.06).addRot('gun', -0.06);
+  aim(p, 1);
+}, 0.12);
 
 function volley(p: P, c: ClipCtx, impact: number, len: number) {
   breathe(p, c, 0.4);
-  const lag = c.seed * 0.18;
+  const lag = c.seed * 0.22;
   const t = c.t;
-  const k = ramp(t, 0, impact - 0.1) * (1 - ramp(t, len - 0.4, len));
+  const k = ramp(t, 0, impact - 0.12) * (1 - ramp(t, len - 0.35, len));
+  if (kneelsToFire(c)) {
+    // Drops to a knee to fire, the torso upright behind the rifle.
+    kneel(p, k);
+    p.addRot('torso', -0.06 * k).addRot('gun', -0.06 * k);
+  } else {
+    // Bladed stance: feet staggered, legs and hips turned off the line of fire, knees bent,
+    // weight forward; the shoulders stay square to the rifle.
+    stance(p, 0.075 * k, [0.17 * k, 0], [-0.17 * k, 0], 0.05 * k, [0, 0.25 * k]);
+    p.addRot('hips', 0, 0.3 * k).addRot('torso', 0.05 * k, -0.3 * k);
+  }
   aim(p, k);
-  // Braced stance: one foot forward, knees bent, weight forward.
-  stance(p, 0.055 * k, [0.2 * k, 0], [-0.17 * k, 0], 0, [0, 0.2 * k]);
-  p.addRot('torso', 0.08 * k);
   const heavy = c.i === 2;
-  fire(p, t, impact - 0.05 + lag, impact + (heavy ? 0.45 : 0.3) + lag, heavy ? 0.08 : 0.15);
+  bursts(p, t, impact - 0.05 + lag, impact + 0.5 + lag, heavy ? 5 : 3, heavy ? 0.07 : 0.09, 0.3);
 }
 
 const attackMap = clip((p, c) => volley(p, c, 0.45, 1.5));
@@ -1911,18 +2048,20 @@ const block = clip((p, c) => {
 });
 
 const cover = clip((p, c) => {
+  // Low behind cover on one knee, rifle up; every few seconds a figure rises to peek and aim
+  // over it, then ducks again.
   breathe(p, c, 0.7);
   kneel(p, 1);
-  // Every few seconds a figure rises to peek over the cover and aims, then ducks again.
+  p.addOff('hips', 0, -0.03, 0).addRot('torso', 0.14).addRot('head', -0.05);
   const cyc = (c.time * 0.2 + c.seed * 5.1) % 1;
   const peek = envelope(cyc * 4.5, 0.35, 1.5);
-  p.addOff('hips', 0, 0.12 * peek)
-    .addRot('torso', -0.16 * peek)
+  p.addOff('hips', 0, 0.13 * peek)
+    .addRot('torso', -0.22 * peek)
     .addRot('head', 0.12 * peek);
-  aim(p, 0.25 + 0.75 * peek);
+  aim(p, 0.5 + 0.5 * peek);
   const scan = wobble(c.time * 0.35, c.seed);
-  p.addRot('head', 0.12 * (1 - peek), 0.45 * scan * (1 - peek));
-});
+  p.addRot('head', 0.1 * (1 - peek), 0.4 * scan * (1 - peek));
+}, 1);
 
 const death = clip((p, c) => {
   const t = Math.max(0, c.t - c.seed * 0.08);
