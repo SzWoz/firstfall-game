@@ -13,6 +13,7 @@ import type { BuildingId, UpgradeId } from '@firstfall/sim/types';
 import { useState } from 'react';
 import { useGameStore } from '../store/gameStore';
 import { slotOffset } from '../render/planet/placement';
+import { Icon } from './icons';
 import { costText, recipeText, resourcesText } from './yieldText';
 
 /** Flat-top hexagon of radius r around (cx, cy), as an SVG points list. */
@@ -116,162 +117,170 @@ export function DistrictView() {
   const inUpSlot = pickedUp !== null ? upgrades[pickedUp] : undefined;
 
   return (
-    <div className="district-view">
-      <div className="panel-title district-view-title">
-        <span>
-          <span className="swatch" style={{ background: district.color }} /> {district.name}{' '}
-          district
+    <div className="panel side-panel district-view">
+      <div className="panel-header">
+        <span className="swatch" style={{ background: district.color, color: district.color }} />
+        {district.name}
+        <span className="spacer" />
+        <button className="ghost" onClick={closeDistrict} title="Back to the planet (Esc)">
+          <Icon id="back" size={15} /> Back
+        </button>
+      </div>
+      <div className="panel-sub district-summary">
+        <span className="chip">
+          Slots <b>{slots.filter(Boolean).length}</b>/{slots.length}
         </span>
-        <button onClick={closeDistrict} title="Back to the planet (Esc)">
-          Back
-        </button>
+        <span className="chip">{resourcesText(districtYield(map, tile.cell, tile.district))}</span>
+        {idle.length > 0 && <span className="chip idle-text">{idle.length} idle</span>}
       </div>
-      <div className="hint">
-        {slots.filter(Boolean).length}/{slots.length} slots built · district{' '}
-        {resourcesText(districtYield(map, tile.cell, tile.district))}
-        {idle.length > 0 && <span className="idle-text"> · {idle.length} idle</span>}
-      </div>
-      <SlotMap
-        slots={slots}
-        idle={idleSlots}
-        selected={slot}
-        onSelect={(i) => {
-          setUpSlot(null);
-          selectSlot(slot === i ? null : i);
-        }}
-      />
-      <div className="section-label">
-        Level {level}/{maxLevel}
-      </div>
-      {levelCost && (
-        <button
-          className="building-card"
-          disabled={Boolean(levelError)}
-          title={levelError ?? 'Adds an upgrade slot.'}
-          onClick={() => dispatch({ type: 'upgradeDistrict', planetId, at: tile.cell })}
-        >
-          <span className="building-card-head">
-            <b>Raise to level {level + 1}</b>
-            <span className="district-cost">{costText(levelCost)}</span>
-          </span>
-          <span className="hint">Adds an upgrade slot.</span>
-        </button>
-      )}
-      {upgrades.length > 0 && (
-        <div className="upgrade-slots">
-          {upgrades.map((u, i) => (
-            <button
-              key={i}
-              className={`upgrade-slot ${u ? 'built' : 'empty'} ${pickedUp === i ? 'selected' : ''}`}
-              style={u ? { borderColor: UPGRADES[u].color } : undefined}
-              onClick={() => {
-                selectSlot(null);
-                setUpSlot(pickedUp === i ? null : i);
-              }}
-            >
-              {u ? UPGRADES[u].name : `+ Upgrade ${i + 1}`}
-            </button>
+      <div className="panel-body">
+        <SlotMap
+          slots={slots}
+          idle={idleSlots}
+          selected={slot}
+          onSelect={(i) => {
+            setUpSlot(null);
+            selectSlot(slot === i ? null : i);
+          }}
+        />
+        <div className="section-label">
+          Level {level}/{maxLevel}
+        </div>
+        <div className="level-pips" style={{ marginLeft: 0 }}>
+          {Array.from({ length: maxLevel }, (_, i) => (
+            <span key={i} className={i < level ? 'on' : ''} />
           ))}
         </div>
-      )}
-      {pickedUp !== null && inUpSlot && (
-        <div className="building-card built">
-          <b>{UPGRADES[inUpSlot].name}</b>
-          <div className="hint">{UPGRADES[inUpSlot].description}</div>
-          <div>{upgradeInfo(inUpSlot)}</div>
-        </div>
-      )}
-      {pickedUp !== null && !inUpSlot && (
-        <>
-          <div className="section-label">Upgrade slot {pickedUp + 1}</div>
-          {upgradesFor(tile.district).map((u) => {
-            const error = buildUpgradeError(game, {
-              planetId,
-              at: tile.cell,
-              slot: pickedUp,
-              upgrade: u.id,
-            });
-            return (
+        {levelCost && (
+          <button
+            className="building-card"
+            disabled={Boolean(levelError)}
+            title={levelError ?? 'Adds an upgrade slot.'}
+            onClick={() => dispatch({ type: 'upgradeDistrict', planetId, at: tile.cell })}
+          >
+            <span className="building-card-head">
+              <b>Raise to level {level + 1}</b>
+              <span className="district-cost">{costText(levelCost)}</span>
+            </span>
+            <span className="hint">Adds an upgrade slot.</span>
+          </button>
+        )}
+        {upgrades.length > 0 && (
+          <div className="upgrade-slots">
+            {upgrades.map((u, i) => (
               <button
-                key={u.id}
-                className="building-card"
-                disabled={Boolean(error)}
-                title={error ?? u.description}
-                onClick={() =>
-                  dispatch({
-                    type: 'buildUpgrade',
-                    planetId,
-                    at: tile.cell,
-                    slot: pickedUp,
-                    upgrade: u.id,
-                  }) && setUpSlot(null)
-                }
+                key={i}
+                className={`upgrade-slot ${u ? 'built' : 'empty'} ${pickedUp === i ? 'selected' : ''}`}
+                style={u ? { borderColor: UPGRADES[u].color } : undefined}
+                onClick={() => {
+                  selectSlot(null);
+                  setUpSlot(pickedUp === i ? null : i);
+                }}
               >
-                <span className="building-card-head">
-                  <span className="swatch" style={{ background: u.color }} />
-                  <b>{u.name}</b>
-                  <span className="district-cost">{costText(u.cost)}</span>
-                </span>
-                <span className="hint">{u.description}</span>
-                <span>{upgradeInfo(u.id)}</span>
+                {u ? UPGRADES[u].name : `+ Upgrade ${i + 1}`}
               </button>
-            );
-          })}
-        </>
-      )}
-      {slot === null && pickedUp === null && (
-        <div className="hint">Pick a slot to build in it.</div>
-      )}
-      {slot !== null && inSlot && (
-        <div className="building-card built">
-          <b>{BUILDINGS[inSlot].name}</b>
-          <div className="hint">{BUILDINGS[inSlot].description}</div>
-          <div>{buildingInfo(inSlot)}</div>
-          {idleIn ? (
-            <div className="idle-text">Idle: the network lacks {costText(idleIn.missing)}.</div>
-          ) : (
-            <div className="working-text">Working</div>
-          )}
-        </div>
-      )}
-      {slot !== null && !inSlot && (
-        <>
-          <div className="section-label">Build in slot {slot + 1}</div>
-          {buildingsFor(tile.district).map((b) => {
-            const error = buildBuildingError(game, {
-              planetId,
-              at: tile.cell,
-              slot,
-              building: b.id,
-            });
-            return (
-              <button
-                key={b.id}
-                className="building-card"
-                disabled={Boolean(error)}
-                title={error ?? b.description}
-                onClick={() =>
-                  dispatch({
-                    type: 'buildBuilding',
-                    planetId,
-                    at: tile.cell,
-                    slot,
-                    building: b.id,
-                  }) && selectSlot(null)
-                }
-              >
-                <span className="building-card-head">
-                  <span className="swatch" style={{ background: b.color }} />
-                  <b>{b.name}</b>
-                  <span className="district-cost">{costText(b.cost)}</span>
-                </span>
-                <span className="hint">{b.description}</span>
-                <span>{buildingInfo(b.id)}</span>
-              </button>
-            );
-          })}
-        </>
-      )}
+            ))}
+          </div>
+        )}
+        {pickedUp !== null && inUpSlot && (
+          <div className="building-card built">
+            <b>{UPGRADES[inUpSlot].name}</b>
+            <div className="hint">{UPGRADES[inUpSlot].description}</div>
+            <div>{upgradeInfo(inUpSlot)}</div>
+          </div>
+        )}
+        {pickedUp !== null && !inUpSlot && (
+          <>
+            <div className="section-label">Upgrade slot {pickedUp + 1}</div>
+            {upgradesFor(tile.district).map((u) => {
+              const error = buildUpgradeError(game, {
+                planetId,
+                at: tile.cell,
+                slot: pickedUp,
+                upgrade: u.id,
+              });
+              return (
+                <button
+                  key={u.id}
+                  className="building-card"
+                  disabled={Boolean(error)}
+                  title={error ?? u.description}
+                  onClick={() =>
+                    dispatch({
+                      type: 'buildUpgrade',
+                      planetId,
+                      at: tile.cell,
+                      slot: pickedUp,
+                      upgrade: u.id,
+                    }) && setUpSlot(null)
+                  }
+                >
+                  <span className="building-card-head">
+                    <span className="swatch" style={{ background: u.color }} />
+                    <b>{u.name}</b>
+                    <span className="district-cost">{costText(u.cost)}</span>
+                  </span>
+                  <span className="hint">{u.description}</span>
+                  <span>{upgradeInfo(u.id)}</span>
+                </button>
+              );
+            })}
+          </>
+        )}
+        {slot === null && pickedUp === null && (
+          <div className="hint">Pick a slot to build in it.</div>
+        )}
+        {slot !== null && inSlot && (
+          <div className="building-card built">
+            <b>{BUILDINGS[inSlot].name}</b>
+            <div className="hint">{BUILDINGS[inSlot].description}</div>
+            <div>{buildingInfo(inSlot)}</div>
+            {idleIn ? (
+              <div className="idle-text">Idle: the network lacks {costText(idleIn.missing)}.</div>
+            ) : (
+              <div className="working-text">Working</div>
+            )}
+          </div>
+        )}
+        {slot !== null && !inSlot && (
+          <>
+            <div className="section-label">Build in slot {slot + 1}</div>
+            {buildingsFor(tile.district).map((b) => {
+              const error = buildBuildingError(game, {
+                planetId,
+                at: tile.cell,
+                slot,
+                building: b.id,
+              });
+              return (
+                <button
+                  key={b.id}
+                  className="building-card"
+                  disabled={Boolean(error)}
+                  title={error ?? b.description}
+                  onClick={() =>
+                    dispatch({
+                      type: 'buildBuilding',
+                      planetId,
+                      at: tile.cell,
+                      slot,
+                      building: b.id,
+                    }) && selectSlot(null)
+                  }
+                >
+                  <span className="building-card-head">
+                    <span className="swatch" style={{ background: b.color }} />
+                    <b>{b.name}</b>
+                    <span className="district-cost">{costText(b.cost)}</span>
+                  </span>
+                  <span className="hint">{b.description}</span>
+                  <span>{buildingInfo(b.id)}</span>
+                </button>
+              );
+            })}
+          </>
+        )}
+      </div>
     </div>
   );
 }

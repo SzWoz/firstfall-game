@@ -22,13 +22,57 @@ import {
   tileStats,
 } from '@firstfall/sim/tileStats';
 import type { DistrictId, GameState, PlanetMap, Resources } from '@firstfall/sim/types';
+import type { ReactNode } from 'react';
 import { useGameStore } from '../store/gameStore';
+import { Icon } from './icons';
 import { StatBars, StatSources, YieldText } from './tileInfo';
 
 function costText(cost: Partial<Resources>): string {
   return Object.entries(cost)
     .map(([k, v]) => `${v} ${k}`)
     .join(', ');
+}
+
+/** A meter for hp-like values, colored by how full it is. */
+export function Meter({
+  value,
+  max,
+  fauna = false,
+}: {
+  value: number;
+  max: number;
+  fauna?: boolean;
+}) {
+  const f = max > 0 ? Math.max(0, Math.min(1, value / max)) : 0;
+  const tone = fauna ? 'fauna' : f < 0.35 ? 'low' : f < 0.7 ? 'mid' : '';
+  return (
+    <div className={`meter ${tone}`}>
+      <span style={{ width: `${f * 100}%` }} />
+    </div>
+  );
+}
+
+function SidePanel({
+  title,
+  icon,
+  sub,
+  children,
+}: {
+  title: ReactNode;
+  icon: Parameters<typeof Icon>[0]['id'];
+  sub?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <div className="panel side-panel selection-panel">
+      <div className="panel-header">
+        <Icon id={icon} />
+        {title}
+      </div>
+      {sub && <div className="panel-sub">{sub}</div>}
+      <div className="panel-body">{children}</div>
+    </div>
+  );
 }
 
 function DistrictYieldRow({
@@ -141,30 +185,62 @@ export function SelectionPanel() {
     const picked = new Set(selection.unitIds);
     const terrainDef = tile ? TERRAIN[tile.terrain].defenseBonus : 0;
     return (
-      <div className="selection-panel">
-        <div className="panel-title">
-          {own ? 'Your army' : 'Hostile fauna'} ({army.length}/{BALANCE.armySize})
-        </div>
-        {terrainDef > 0 && <div className="hint">+{terrainDef} defense from terrain</div>}
+      <SidePanel
+        key={`army-${selection.at}`}
+        title={
+          <>
+            {own ? 'Your army' : 'Hostile fauna'}
+            <span className="spacer" />
+            <small>
+              {army.length}/{BALANCE.armySize} units
+            </small>
+          </>
+        }
+        icon={own ? 'unit' : 'nest'}
+        sub={
+          tile ? (
+            <span className="terrain-line">
+              {TERRAIN[tile.terrain].name}
+              {terrainDef > 0 && <span className="chip">+{terrainDef} DEF terrain</span>}
+            </span>
+          ) : undefined
+        }
+      >
         <div className="army-list">
           {army.map((u) => {
             const def = UNITS[u.type];
             return (
               <button
                 key={u.id}
-                className={`army-unit ${picked.has(u.id) ? 'selected' : ''}`}
+                className={`army-unit ${own ? '' : 'hostile'} ${picked.has(u.id) || !own ? 'selected' : ''}`}
                 disabled={!own}
                 title={own ? 'Pick which units act; the others stay behind.' : undefined}
                 onClick={() => toggleArmyUnit(u.id)}
               >
-                <b>{def.name}</b> HP {u.hp}/{def.maxHp} · ATK {def.attack} · DEF {def.defense}
-                {own && (
+                <span className="unit-badge">
+                  <Icon id={own ? 'unit' : 'nest'} size={16} />
+                </span>
+                <span className="unit-head">
+                  <b>{def.name}</b>
                   <span className="hint">
-                    {' '}
-                    · moves {u.movesLeft}/{def.moves}
-                    {u.hasAttacked ? ' · attack used' : ''}
+                    {u.hp}/{def.maxHp} HP
                   </span>
-                )}
+                </span>
+                <Meter value={u.hp} max={def.maxHp} fauna={!own} />
+                <span className="unit-stats">
+                  <span className="chip">
+                    ATK <b>{def.attack}</b>
+                  </span>
+                  <span className="chip">
+                    DEF <b>{def.defense}</b>
+                  </span>
+                  {own && (
+                    <span className="chip">
+                      MOV <b>{u.movesLeft}</b>/{def.moves}
+                    </span>
+                  )}
+                  {own && u.hasAttacked && <span className="chip">attack used</span>}
+                </span>
               </button>
             );
           })}
@@ -177,7 +253,7 @@ export function SelectionPanel() {
             Click a blue tile to move (onto your army to merge), a red tile to attack.
           </div>
         )}
-      </div>
+      </SidePanel>
     );
   }
 
@@ -190,24 +266,48 @@ export function SelectionPanel() {
     (t) => t.ownerCityId === city?.id && t.district === 'barracks',
   );
   return (
-    <div className="selection-panel">
-      <div className="panel-title">
-        {isCenter
+    <SidePanel
+      key={`tile-${tile.cell}`}
+      title={
+        isCenter
           ? city.name
           : tile.district
             ? DISTRICTS[tile.district].name
-            : TERRAIN[tile.terrain].name}
-      </div>
-      <div>Terrain: {TERRAIN[tile.terrain].name}</div>
+            : tile.nest
+              ? 'Alien nest'
+              : TERRAIN[tile.terrain].name
+      }
+      icon={isCenter ? 'build' : tile.nest ? 'nest' : 'planet'}
+      sub={
+        <span className="terrain-line">
+          <span className="swatch" style={{ background: TERRAIN[tile.terrain].color }} />
+          {TERRAIN[tile.terrain].name}
+          {city && !isCenter && <span className="chip">{city.name}</span>}
+        </span>
+      }
+    >
       <TileYields game={game} planetId={planetId} map={map} cell={tile.cell} />
       {tile.district && city && (
-        <button className="primary" onClick={() => openDistrict(tile.cell)}>
-          Build ({districtSlots(tile).filter(Boolean).length}/{districtSlots(tile).length} slots)
+        <button className="primary cost-btn" onClick={() => openDistrict(tile.cell)}>
+          <span className="btn-main">
+            <Icon id="build" size={16} />
+            Manage district
+          </span>
+          <small>
+            {districtSlots(tile).filter(Boolean).length}/{districtSlots(tile).length} building slots
+            used
+          </small>
         </button>
       )}
       {tile.nest && (
-        <div>
-          Level {nestLevel(tile.nest)} nest · integrity {tile.nest.hp}/{BALANCE.nestMaxHp}
+        <div className="nest-box">
+          <span className="unit-head" style={{ display: 'flex', justifyContent: 'space-between' }}>
+            <b>Level {nestLevel(tile.nest)} nest</b>
+            <span className="hint">
+              {tile.nest.hp}/{BALANCE.nestMaxHp}
+            </span>
+          </span>
+          <Meter value={tile.nest.hp} max={BALANCE.nestMaxHp} fauna />
           <div className="hint">
             {nestFauna(game, planetId, tile.cell).length}/
             {nestLevelDef(nestLevel(tile.nest)).capacity} creatures out
@@ -217,18 +317,28 @@ export function SelectionPanel() {
       )}
       {canTrain && (
         <div className="train">
-          <div>
-            Units {playerUnitCount(game)}/{playerUnitCap(game)}
+          <div className="section-label">Military</div>
+          <div className="cap-line">
+            Unit capacity
+            <b>
+              {playerUnitCount(game)}/{playerUnitCap(game)}
+            </b>
           </div>
+          <Meter value={playerUnitCount(game)} max={playerUnitCap(game)} />
           <button
+            className="cost-btn"
             disabled={!hasBarracks}
             title={hasBarracks ? '' : 'Build Barracks first'}
             onClick={() => city && dispatch({ type: 'trainUnit', cityId: city.id, unit: 'marine' })}
           >
-            Train Marine ({costText(UNITS.marine.cost)})
+            <span className="btn-main">
+              <Icon id="unit" size={16} />
+              Train Marine
+            </span>
+            <small>{costText(UNITS.marine.cost)}</small>
           </button>
         </div>
       )}
-    </div>
+    </SidePanel>
   );
 }

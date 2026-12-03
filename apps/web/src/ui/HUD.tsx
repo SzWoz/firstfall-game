@@ -1,8 +1,11 @@
-import { useState } from 'react';
+import { formatYear } from '@firstfall/sim/queries';
+import { useEffect, useRef, useState } from 'react';
 import { useGameStore } from '../store/gameStore';
 import { BattlePanel, BattlesList } from './BattlePanel';
 import { DistrictPicker } from './DistrictPicker';
 import { DistrictView } from './DistrictView';
+import { EndTurn } from './EndTurn';
+import { Icon } from './icons';
 import { LogPanel } from './LogPanel';
 import { SelectionPanel } from './SelectionPanel';
 import { TopBar } from './TopBar';
@@ -12,8 +15,32 @@ function MessageToast() {
   const clear = useGameStore((s) => s.clearMessage);
   if (!message) return null;
   return (
-    <div className={`toast ${message.kind}`} onClick={clear}>
+    <div key={message.text} className={`toast ${message.kind}`} onClick={clear}>
+      <Icon id={message.kind === 'error' ? 'shield' : 'log'} size={16} />
       {message.text}
+    </div>
+  );
+}
+
+/** A band sweeping across the screen with the new date whenever the turn advances. */
+function TurnBanner() {
+  const turn = useGameStore((s) => s.game?.turn);
+  const last = useRef(turn);
+  const [shown, setShown] = useState<number | null>(null);
+  useEffect(() => {
+    if (turn === undefined) return;
+    const prev = last.current;
+    last.current = turn;
+    if (prev === undefined || turn <= prev) return;
+    setShown(turn);
+    const timer = window.setTimeout(() => setShown(null), 2300);
+    return () => window.clearTimeout(timer);
+  }, [turn]);
+  if (shown === null) return null;
+  return (
+    <div key={shown} className="turn-banner">
+      <small>A new cycle begins</small>
+      <strong>{formatYear(shown)}</strong>
     </div>
   );
 }
@@ -23,9 +50,13 @@ function MilestoneBanner() {
   const [dismissed, setDismissed] = useState(false);
   if (!reached || dismissed) return null;
   return (
-    <div className="milestone" onClick={() => setDismissed(true)}>
-      Milestone reached: first alien nest destroyed!
-      <small>click to dismiss</small>
+    <div className="panel gold milestone" onClick={() => setDismissed(true)}>
+      <div className="milestone-rays" />
+      <div className="panel-body">
+        <span className="milestone-kicker">Milestone reached</span>
+        <span className="milestone-title">First alien nest destroyed</span>
+        <span className="hint">Click to continue</span>
+      </div>
     </div>
   );
 }
@@ -36,8 +67,7 @@ export function HUD() {
   return (
     <div className="hud">
       <TopBar />
-      <MessageToast />
-      <MilestoneBanner />
+      {view !== 'battle' && <LogPanel />}
       {view === 'planet' &&
         (inDistrict ? (
           <DistrictView />
@@ -50,9 +80,15 @@ export function HUD() {
       {view === 'battle' && <BattlePanel />}
       {view === 'planet' && !inDistrict && <BattlesList />}
       {view === 'system' && (
-        <div className="hint system-hint">Click your colony planet to return to the surface.</div>
+        <div className="view-hint">
+          <Icon id="planet" size={16} />
+          Click your colony planet to return to the surface.
+        </div>
       )}
-      {view !== 'battle' && <LogPanel />}
+      <EndTurn />
+      <TurnBanner />
+      <MessageToast />
+      <MilestoneBanner />
     </div>
   );
 }
