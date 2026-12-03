@@ -343,8 +343,8 @@ both are in (server side), which this design already allows.
 
 - `render/battle/BattleView.tsx`: a third view next to `SystemView` and `PlanetView`. The field is
   a flat patch textured with the same terrain looks (`render/terrain/looks.ts`), with obstacles,
-  the district's building and upgrade models (`render/models/`) placed on it, and simple unit
-  geometry (rule 11).
+  the district's building and upgrade models (`render/models/`) placed on it, and the animated
+  unit squads (`render/units/`, rule 11).
 - Transition: the camera flies into the defended hex on the globe (`flyTo`), then cross-fades into
   the battle view; back out the same way when the battle ends.
 - **Planning UI:**
@@ -539,7 +539,7 @@ The battle view MVP is done, web only (no sim changes, `SIM_VERSION` stays 12).
   ended battle is gone from the state, so the view shows the last `after` and the result.
 - **View** (`render/battle/BattleView.tsx`, `layout.ts`): instanced hex prisms (terrain color,
   water low, high cells raised, rivers blue), obstacles as primitives (cones, dodecahedrons,
-  octahedrons, vents, mounds), units as capsules / cones with hp bars, the nest as a dome.
+  octahedrons, vents, mounds), units as animated squads (`UnitSquad`, `render/units/`) with hp bars, the nest as a dome.
   Planning shows reachable cells (blue), attackable enemies (red), ghost paths and attack lines
   with the hit chance from the planned firing cell. Playback runs at 10 ticks/s: positions are
   interpolated along `move` events, hits and misses are tracer lines, the dead fade out, entering

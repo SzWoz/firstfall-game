@@ -504,11 +504,26 @@ downloaded model files). Code lives in `apps/web/src/render/units/`.
   never move in sync. `ONE_SHOT` gives the one-shot lengths (attacks, hurt, block, death);
   after one the squad falls back to its rest state (`idle` or `cover`). Clips cross-fade.
   Fewer figures stand as hp drops (`hpFrac`); fallen figures play `death` and sink away.
-- **Look:** marines are poor colonial line infantry (fatigues, flak vests, visored helmets,
-  rebreathers, backpacks, cheap rifles, mismatched gear, a leader with a radio antenna), not
-  power armor; faction accents from the palette. Fauna are original alien designs. Shooters
-  have a muzzle-flash bone in `lights` (scaled to 0 except while firing), plus smoke; hits show
-  sparks or ichor.
+- **Look:** marines are poor, mass-produced conscripts, not power armor: sealed environment
+  suits with ribbed rubber joints, faceted vacuum helmets with a glowing visor strip (palette
+  `glow`) and a rebreather jaw whose hoses run to a compact life-support pack with status LEDs,
+  worn and mismatched angular armor plates (issue / scavenged / repainted pauldrons, different
+  shin guards, old-pattern or taped helmets), and coil rifles with a glowing power cell, copper
+  coils and a hex emitter (one heavy variant with a drum cell). The leader has a long blinking
+  antenna, a headlamp and a hovering holo drone; faction accents come from the palette. The
+  crawler brood is five original aliens of different sizes and color schemes: an eyeless head
+  with a split jaw and membrane frills, sensory stalks with lit bulbs, lopsided chitin shells, a
+  translucent dorsal sail, a glowing sac and veins, raptorial sickle arms and six many-jointed
+  legs. Shooters have a muzzle-flash bone in `lights` (scaled to 0 except while firing), plus
+  smoke; hits show sparks or ichor. Extra kit primitives for organic shapes: `loft`
+  (superellipse sections along a path), `hose` (spline tube), `plate` (chamfered extruded
+  outline), `bbox` (chamfered box) and `group` (a transformed sub-assembly).
+- **Motion:** marines plant their feet with two-bone leg IK (`stance`, `stride`), aim with an
+  analytic arm solver (`solveAim`) and keep the left hand on the gun (`leftArm`); clips add
+  breathing, weight shifts, recoil, a stagger, a brace, a kneel-and-peek and a toppling death.
+  Crawlers walk an alternating tripod gait with body bob, abdomen lag and stalk bounce, coil
+  and lunge with a bite, shudder when hit and flip over to die. Per-figure seeds keep every
+  figure out of sync.
 - **Driving it** (`UnitSquad` props `state`, `stateKey`, `stateAge`, `duration`, `rest`,
   `hpFrac`, `facing`, `fade`): on the map `UnitMesh` reacts to what it sees change (position →
   `walkMap` while the squad glides to the new tile, `hasAttacked` set → `attackMap`, hp drop →
@@ -519,7 +534,8 @@ downloaded model files). Code lives in `apps/web/src/render/units/`.
   Read rules only through sim helpers; never re-derive them in render code.
 - **Visual only:** squads never read or change game rules beyond static data and read-only
   sim queries. In dev builds `window.__squads` (by `unitSeed(id)`) shows each squad's clip and
-  history. Check a new unit up close in the battle view and on the globe, with every clip.
+  history; set `window.__squadForce = { state: 'death', stateKey: Date.now() }` to force a clip
+  on every squad (null releases it). Check a new unit up close in the battle view and on the globe, with every clip.
 
 ## How to add a tile stat rule or a feature
 

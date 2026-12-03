@@ -30,7 +30,7 @@ export const ONE_SHOT: Partial<Record<AnimationId, number>> = {
   attackBattle: 1.3,
   hurt: 0.75,
   block: 0.8,
-  death: 1.8,
+  death: 2.2,
 };
 
 /** Where in an attack clip the shot or strike lands (seconds from its start). */

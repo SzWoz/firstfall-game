@@ -136,8 +136,10 @@ const tmpQ = new Quaternion();
 
 /** Dev builds: live squads by seed (`unitSeed(id)`), to inspect their clips from the console. */
 export const DEV_SQUADS = new Map<number, SquadInstance>();
-if (import.meta.env.DEV)
-  (window as unknown as { __squads: typeof DEV_SQUADS }).__squads = DEV_SQUADS;
+/** Dev builds: `window.__squadForce = { state: 'death', stateKey: 1 }` makes every squad play a
+ * clip (to check the animations); `null` gives control back. */
+type DevWindow = { __squads?: typeof DEV_SQUADS; __squadForce?: Partial<SquadAnimProps> | null };
+if (import.meta.env.DEV) (window as unknown as DevWindow).__squads = DEV_SQUADS;
 
 interface FxSlot {
   kind: keyof UnitFx;
@@ -233,6 +235,8 @@ export class SquadInstance {
 
   /** Poses the squad at `now` (seconds, performance clock). */
   update(now: number, props: SquadAnimProps): void {
+    const force = import.meta.env.DEV ? (window as unknown as DevWindow).__squadForce : null;
+    if (force) props = { ...props, ...force };
     const dt = this.first ? 0 : Math.min(0.1, Math.max(0, now - this.last));
     this.last = now;
     const { state, rest = 'idle' } = props;
