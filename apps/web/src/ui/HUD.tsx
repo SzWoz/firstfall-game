@@ -2,7 +2,7 @@ import { formatYear } from '@firstfall/sim/queries';
 import { useEffect, useRef, useState } from 'react';
 import { useGameStore } from '../store/gameStore';
 import { BattlePanel, BattlesList } from './BattlePanel';
-import { DistrictPicker } from './DistrictPicker';
+import { BuildDock } from './DistrictPicker';
 import { DistrictView } from './DistrictView';
 import { EndTurn } from './EndTurn';
 import { Icon } from './icons';
@@ -68,15 +68,7 @@ export function HUD() {
     <div className="hud">
       <TopBar />
       {view !== 'battle' && <LogPanel />}
-      {view === 'planet' &&
-        (inDistrict ? (
-          <DistrictView />
-        ) : (
-          <>
-            <SelectionPanel />
-            <DistrictPicker />
-          </>
-        ))}
+      {view === 'planet' && (inDistrict ? <DistrictView /> : <SelectionPanel />)}
       {view === 'battle' && <BattlePanel />}
       {view === 'planet' && !inDistrict && <BattlesList />}
       {view === 'system' && (
@@ -85,7 +77,7 @@ export function HUD() {
           Click your colony planet to return to the surface.
         </div>
       )}
-      <EndTurn />
+      <EndTurn>{view === 'planet' && !inDistrict && <BuildDock />}</EndTurn>
       <TurnBanner />
       <MessageToast />
       <MilestoneBanner />

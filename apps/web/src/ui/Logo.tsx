@@ -134,18 +134,21 @@ export function Logo({
   animated = false,
   tagline,
   row = false,
+  letterStart = 1.25,
 }: {
   size?: number;
   animated?: boolean;
   tagline?: string;
   /** Emblem beside the wordmark instead of above it. */
   row?: boolean;
+  /** When the first letter drops in (s), where an animation plays them. */
+  letterStart?: number;
 }) {
   const text = (
     <>
       <div className="wordmark" aria-label="Firstfall">
         {WORD.split('').map((ch, i) => (
-          <span key={i} style={{ animationDelay: `${1.25 + i * 0.07}s` }}>
+          <span key={i} style={{ animationDelay: `${letterStart + i * 0.06}s` }}>
             {ch}
           </span>
         ))}

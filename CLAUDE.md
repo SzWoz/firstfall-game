@@ -211,11 +211,14 @@ apps/web/src/
                    (wall, gate, vent, block and nest models), scene.ts (water, sky, fog)
   render/terrain/  looks.ts (ground texture sets and variants), textureArrays.ts (packs the photos
                    into two texture arrays for the triplanar splat)
-  ui/              MainMenu (auth, game list, guest), TopBar/ResourceBar, SelectionPanel, DistrictPicker,
+  render/menu/     MenuScene.tsx: the main menu backdrop (shader planet, clouds, atmosphere,
+                   moon, stars, a falling lander), its own small canvas
+  ui/              MainMenu (nav: continue / new / load / commander, panes beside it), TopBar/
+                   ResourceBar, SelectionPanel, DistrictPicker (BuildDock: drawer beside end turn),
                    DistrictView (zoomed-in district: building and upgrade slots, level),
                    BattlePanel (battle planning, battles list), LogPanel, EndTurn, HUD (toasts,
                    turn banner, milestone); Logo (SVG emblem + wordmark), Intro (opening, once
-                   per browser session), Starfield (menu backdrop), icons.tsx (resource and HUD
+                   per browser session), Starfield (intro backdrop), icons.tsx (resource and HUD
                    line icons). Styles: theme.css (tokens, buttons, `.panel` > `.panel-header` +
                    `.panel-body`), menu.css (logo, intro, menu), hud.css (in-game). Fonts are
                    self-hosted via @fontsource (Rajdhani for display, Inter for text).

@@ -154,23 +154,39 @@
   position: fixed;
   inset: 0;
   z-index: 100;
+  overflow: hidden;
+  cursor: pointer;
+}
+.intro.leaving {
+  pointer-events: none;
+}
+.intro-bg {
+  position: absolute;
+  inset: 0;
+  display: flex;
   background: radial-gradient(ellipse at 50% 60%, #0a1830 0%, #03070f 65%);
+  transition: opacity 1s ease;
+}
+.intro.leaving .intro-bg {
+  opacity: 0;
+}
+.intro-center {
+  position: absolute;
+  inset: 0;
   display: flex;
   align-items: center;
   justify-content: center;
-  overflow: hidden;
-  cursor: pointer;
-  transition:
-    opacity 0.7s ease,
-    transform 0.7s ease;
 }
-.intro.leaving {
+/* The handover: the emblem glides onto the menu's emblem, the words fade away. */
+.intro-emblem {
+  will-change: transform;
+}
+.intro.leaving .wordmark,
+.intro.leaving .logo-tagline,
+.intro.leaving .intro-skip {
   opacity: 0;
-  transform: scale(1.06);
-}
-.intro-center {
-  position: relative;
-  z-index: 1;
+  transition: opacity 0.35s ease;
+  animation: none;
 }
 .intro-glow {
   position: absolute;
@@ -228,210 +244,347 @@
   }
 }
 
+.logo.logo-row {
+  flex-direction: row;
+  gap: 18px;
+}
+.logo-row .logo-text {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
 /* ---------- Main menu ---------- */
 .main-menu {
   position: relative;
   height: 100%;
   overflow: hidden;
-  background:
-    radial-gradient(ellipse at 75% 85%, rgba(30, 90, 140, 0.35), transparent 55%),
-    radial-gradient(ellipse at 20% 10%, rgba(80, 40, 120, 0.18), transparent 50%), var(--bg-0);
-  animation: fade-in 0.9s ease both;
+  background: radial-gradient(ellipse at 70% 80%, #0a1a30, var(--bg-0) 70%);
 }
-.menu-nebula {
-  position: absolute;
-  inset: -20%;
-  background:
-    radial-gradient(ellipse 40% 25% at 30% 35%, rgba(79, 214, 242, 0.06), transparent),
-    radial-gradient(ellipse 35% 30% at 65% 25%, rgba(190, 110, 255, 0.07), transparent),
-    radial-gradient(ellipse 30% 20% at 50% 70%, rgba(242, 196, 109, 0.04), transparent);
-  animation: nebula-drift 60s ease-in-out infinite alternate;
-  pointer-events: none;
-}
-@keyframes nebula-drift {
-  to {
-    transform: translate(4%, -3%) rotate(3deg);
-  }
-}
-
-/* A big planet rising at the bottom right, lit from the upper left. Sized in vmin so it keeps
-   its framing at any window size. */
-.menu-planet,
-.menu-planet-rim {
-  position: absolute;
-  width: 150vmin;
-  height: 150vmin;
-  right: -38vmin;
-  bottom: -92vmin;
-  border-radius: 50%;
-}
-.menu-planet {
-  overflow: hidden;
-  background: radial-gradient(circle at 34% 18%, #3c97b8 0%, #17506e 24%, #0a2a40 45%, #03101c 70%);
-  box-shadow:
-    0 0 60px 6px rgba(79, 214, 242, 0.22),
-    0 0 180px 30px rgba(79, 214, 242, 0.1);
-  animation: planet-enter 2.4s var(--ease-out) both;
-}
-/* Continents: soft blotches drifting slowly across the disc. */
-.menu-planet-surface {
+/* Not 0: a fully transparent canvas isn't composited, which would push its first (slow,
+   shader-compiling) presentation into the handover; at 0.001 it warms up under the intro. */
+.menu-canvas {
   position: absolute;
   inset: 0;
-  opacity: 0.5;
-  mix-blend-mode: soft-light;
-  background:
-    radial-gradient(ellipse 7% 4% at 12% 22%, #e0c38a 0 55%, transparent 70%),
-    radial-gradient(ellipse 10% 5% at 20% 30%, #b49a62 0 50%, transparent 70%),
-    radial-gradient(ellipse 6% 3% at 31% 16%, #9fbf74 0 50%, transparent 72%),
-    radial-gradient(ellipse 9% 4% at 40% 26%, #c6a56c 0 50%, transparent 70%),
-    radial-gradient(ellipse 5% 3% at 47% 13%, #eef3f7 0 50%, transparent 70%),
-    radial-gradient(ellipse 8% 5% at 62% 24%, #a68d5a 0 50%, transparent 70%),
-    radial-gradient(ellipse 11% 4% at 74% 33%, #8fb06a 0 50%, transparent 70%),
-    radial-gradient(ellipse 6% 3% at 86% 20%, #d2b27a 0 50%, transparent 70%);
-  background-size: 200% 100%;
-  animation: planet-spin 160s linear infinite;
+  opacity: 0.001;
 }
-.menu-planet-clouds {
-  position: absolute;
-  inset: 0;
-  opacity: 0.22;
-  background:
-    radial-gradient(ellipse 12% 1.6% at 18% 20%, #fff, transparent 70%),
-    radial-gradient(ellipse 16% 2% at 42% 30%, #fff, transparent 70%),
-    radial-gradient(ellipse 10% 1.4% at 63% 17%, #fff, transparent 70%),
-    radial-gradient(ellipse 14% 1.8% at 84% 27%, #fff, transparent 70%);
-  background-size: 200% 100%;
-  animation: planet-spin 100s linear infinite;
+.main-menu.revealed .menu-canvas {
+  animation: menu-canvas-in 2s var(--ease-out) both;
 }
-/* Night side: darkens the disc away from the light. */
-.menu-planet::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border-radius: 50%;
-  background: radial-gradient(circle at 30% 10%, transparent 30%, rgba(1, 4, 10, 0.92) 62%);
-}
-.menu-planet-rim {
-  pointer-events: none;
-  box-shadow:
-    inset 0 0 0 1.5px rgba(170, 240, 255, 0.6),
-    inset 0 0 40px 8px rgba(79, 214, 242, 0.35);
-  -webkit-mask-image: linear-gradient(200deg, #000 15%, transparent 45%);
-  mask-image: linear-gradient(200deg, #000 15%, transparent 45%);
-  animation: planet-enter 2.4s var(--ease-out) both;
-}
-@keyframes planet-enter {
+/* Opacity only: a transform would make R3F's size measurement resize the canvas every frame
+   (the zoom-in happens in the scene's camera instead). */
+@keyframes menu-canvas-in {
   from {
-    transform: translateY(160px);
-    opacity: 0;
-  }
-}
-@keyframes planet-spin {
-  from {
-    background-position: 0 0;
+    opacity: 0.001;
   }
   to {
-    background-position: -200% 0;
+    opacity: 1;
   }
 }
-
-/* A distant moon on its orbit. */
-.menu-moon {
+/* Until the intro hands over, the menu waits (display: none restarts its entrance on reveal). */
+.main-menu:not(.revealed) .menu-layout {
+  display: none;
+}
+.main-menu.handoff .menu-nav .emblem {
+  opacity: 0;
+}
+.main-menu .menu-nav .wordmark span {
+  animation: letter-in 0.6s var(--ease-out) both;
+}
+.main-menu .menu-nav .logo-tagline {
+  animation: tagline-in 1s var(--ease-out) 0.7s both;
+}
+/* Darkens the left side behind the navigation (a plain gradient: no blur over the canvas). */
+.menu-shade {
   position: absolute;
-  right: 22%;
-  top: 16%;
-  width: 46px;
-  height: 46px;
-  border-radius: 50%;
-  background: radial-gradient(circle at 35% 30%, #d8d2c8, #6c6760 55%, #1b1a19 80%);
-  box-shadow: 0 0 24px rgba(220, 220, 255, 0.15);
-  animation:
-    fade-in 2s ease 0.8s both,
-    moon-float 18s ease-in-out infinite alternate;
+  inset: 0;
+  pointer-events: none;
+  background:
+    linear-gradient(90deg, rgba(2, 5, 11, 0.92) 0%, rgba(2, 5, 11, 0.6) 30%, transparent 55%),
+    linear-gradient(0deg, rgba(2, 5, 11, 0.6), transparent 25%);
 }
-@keyframes moon-float {
-  to {
-    transform: translate(-40px, 18px);
-  }
-}
-
-.menu-column {
+.menu-layout {
   position: relative;
   z-index: 1;
   height: 100%;
-  width: 560px;
-  max-width: 100vw;
-  padding: 48px 40px 28px 64px;
+  display: flex;
+  align-items: stretch;
+  gap: 28px;
+  padding: 0 0 0 64px;
+}
+.menu-nav {
   display: flex;
   flex-direction: column;
-  gap: 16px;
-  overflow-y: auto;
-  background: linear-gradient(90deg, rgba(3, 7, 15, 0.85), rgba(3, 7, 15, 0.55) 75%, transparent);
+  width: 400px;
+  flex: none;
+  padding: 56px 0 28px;
 }
-.menu-column .logo {
+.menu-nav .logo {
   align-items: flex-start;
-  margin-bottom: 18px;
-  animation: slide-in-left 1s var(--ease-out) both;
 }
-.menu-column .logo-row {
-  display: flex;
-  align-items: center;
-  gap: 18px;
+.menu-nav .wordmark {
+  font-size: 42px;
 }
-.menu-column .wordmark {
-  font-size: 44px;
-}
-.menu-column .logo-tagline {
-  font-size: 12px;
-  letter-spacing: 0.36em;
+.menu-nav .logo-tagline {
+  font-size: 11px;
+  letter-spacing: 0.34em;
   padding-left: 2px;
 }
-.menu-column > .panel,
-.menu-column > .menu-message {
+.nav-list {
+  margin-top: auto;
+  margin-bottom: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 24px 0;
+}
+/* A menu entry: big display text; on hover a gold bar slides in and the text shifts right. */
+button.nav-item {
+  position: relative;
+  justify-content: flex-start;
+  gap: 16px;
+  padding: 12px 18px 12px 16px;
+  border: none;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  text-align: left;
+  overflow: hidden;
   animation: slide-in-left 0.8s var(--ease-out) both;
 }
-.menu-column > :nth-child(3) {
-  animation-delay: 0.12s;
+button.nav-item::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, rgba(242, 196, 109, 0.16), transparent 85%);
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform 0.35s var(--ease-out);
 }
-.menu-column > :nth-child(4) {
-  animation-delay: 0.24s;
+button.nav-item::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 18%;
+  bottom: 18%;
+  width: 3px;
+  background: var(--gold);
+  box-shadow: 0 0 12px var(--gold);
+  transform: scaleY(0);
+  transition: transform 0.3s var(--ease-out);
 }
-.menu-column > :nth-child(5) {
-  animation-delay: 0.36s;
+button.nav-item:hover:not(:disabled),
+button.nav-item.on {
+  box-shadow: none;
 }
-.menu-card .panel-body {
-  gap: 10px;
+button.nav-item:hover:not(:disabled)::before,
+button.nav-item.on::before {
+  transform: scaleX(1);
 }
-.menu-card .who {
+button.nav-item:hover:not(:disabled)::after,
+button.nav-item.on::after {
+  transform: scaleY(1);
+}
+.nav-icon {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  flex: none;
+  color: var(--text-dim);
+  border: 1px solid var(--line);
+  transform: rotate(45deg);
+  transition:
+    color 0.2s,
+    border-color 0.2s,
+    box-shadow 0.2s,
+    transform 0.35s var(--ease-out);
+}
+.nav-icon .icon {
+  transform: rotate(-45deg);
+}
+.nav-text {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  transition: transform 0.35s var(--ease-out);
+}
+.nav-label {
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  line-height: 1.1;
+  color: #e9f1fb;
+  transition:
+    color 0.2s,
+    text-shadow 0.2s;
+}
+.nav-sub {
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  text-transform: none;
+  color: var(--text-faint);
+}
+button.nav-item:hover:not(:disabled) .nav-text,
+button.nav-item.on .nav-text {
+  transform: translateX(6px);
+}
+button.nav-item:hover:not(:disabled) .nav-label,
+button.nav-item.on .nav-label {
+  color: var(--gold);
+  text-shadow: 0 0 18px rgba(242, 196, 109, 0.5);
+}
+button.nav-item:hover:not(:disabled) .nav-icon,
+button.nav-item.on .nav-icon {
+  color: var(--gold);
+  border-color: rgba(242, 196, 109, 0.7);
+  box-shadow: 0 0 14px -2px rgba(242, 196, 109, 0.6);
+  transform: rotate(135deg);
+}
+button.nav-item:hover:not(:disabled) .nav-icon .icon,
+button.nav-item.on .nav-icon .icon {
+  transform: rotate(-135deg);
+}
+button.nav-item:disabled {
+  filter: none;
+  opacity: 0.35;
+}
+.menu-status {
   display: flex;
   align-items: center;
   gap: 8px;
+  font-size: 11px;
+  color: var(--text-dim);
+  letter-spacing: 0.04em;
+  animation: fade-in 1s ease 0.6s both;
+}
+.status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--warn);
+  box-shadow: 0 0 6px var(--warn);
+}
+.status-dot.signedIn,
+.status-dot.signedOut {
+  background: var(--good);
+  box-shadow: 0 0 6px var(--good);
+}
+.status-dot.unknown {
+  background: var(--accent);
+  animation: blink-soft 0.8s ease-in-out infinite;
+}
+.menu-version {
+  margin-left: auto;
+  color: var(--text-faint);
+}
+
+/* The pane beside the navigation. */
+.menu-pane-slot {
+  width: 420px;
+  max-width: calc(100vw - 520px);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 10px;
+  padding: 40px 0;
+}
+.main-menu .panel {
+  background:
+    linear-gradient(180deg, rgba(79, 214, 242, 0.07), transparent 120px), rgba(5, 11, 22, 0.9);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+.menu-pane {
+  max-height: 100%;
+  animation: pane-in 0.5s var(--ease-out) both;
+}
+.menu-pane .panel-body {
+  gap: 12px;
+}
+.menu-pane .panel-header .icon-btn {
+  width: 28px;
+  height: 28px;
+  margin: -4px -6px -4px 0;
+}
+@keyframes pane-in {
+  from {
+    opacity: 0;
+    transform: translateX(-28px);
+    clip-path: inset(0 100% 0 0);
+  }
+  to {
+    clip-path: inset(-20px -20px -20px -20px);
+  }
+}
+.pane-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.pane-form input {
+  width: 100%;
+}
+.mode-cards {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+button.mode-card {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 10px 12px;
+  text-align: left;
+}
+button.mode-card .icon {
+  color: var(--accent);
+  margin-bottom: 4px;
+}
+button.mode-card b {
+  font-size: 16px;
+}
+button.mode-card small {
   font-family: var(--font-ui);
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 500;
   letter-spacing: 0;
   text-transform: none;
   color: var(--text-dim);
 }
-.auth-form input {
-  width: 100%;
+button.mode-card.on {
+  border-color: var(--gold);
+  background: linear-gradient(180deg, rgba(242, 196, 109, 0.2), rgba(30, 22, 8, 0.9));
+  box-shadow: 0 0 16px -4px rgba(242, 196, 109, 0.6);
 }
-.auth-form .auth-tabs {
+button.mode-card.on .icon {
+  color: var(--gold);
+}
+button.primary.launch {
+  margin-top: 6px;
+  padding: 11px;
+  font-size: 17px;
+}
+.auth-tabs {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 0;
   border: 1px solid var(--line);
   border-radius: var(--radius);
   overflow: hidden;
 }
-.auth-form .auth-tabs button {
+.auth-tabs button {
   border: none;
   border-radius: 0;
   background: transparent;
   color: var(--text-dim);
-  box-shadow: none;
 }
-.auth-form .auth-tabs button.on {
+.auth-tabs button:hover:not(:disabled) {
+  box-shadow: inset 0 -2px 0 var(--line-strong);
+}
+.auth-tabs button.on {
   background: var(--accent-soft);
   color: #fff;
   box-shadow: inset 0 -2px 0 var(--accent);
@@ -441,9 +594,9 @@
   font-size: 11px;
   font-weight: 700;
   text-transform: uppercase;
-  letter-spacing: 0.14em;
+  letter-spacing: 0.16em;
   color: var(--text-dim);
-  margin-bottom: -6px;
+  margin-bottom: -4px;
 }
 .seed-row {
   display: flex;
@@ -456,13 +609,26 @@
   font-family: ui-monospace, 'SF Mono', Menlo, monospace;
   font-size: 12px;
 }
-.menu-actions {
+.commander {
   display: flex;
-  gap: 8px;
+  align-items: center;
+  gap: 12px;
 }
-.menu-actions button {
-  flex: 1;
-  padding: 9px 12px;
+.commander b {
+  display: block;
+  font-family: var(--font-display);
+  font-size: 20px;
+  letter-spacing: 0.06em;
+}
+.commander-badge {
+  display: grid;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  color: var(--gold);
+  border: 1px solid rgba(242, 196, 109, 0.5);
+  background: var(--gold-soft);
 }
 .game-list {
   list-style: none;
@@ -471,13 +637,16 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
-  max-height: 250px;
+  max-height: 52vh;
   overflow-y: auto;
+}
+.game-list:empty {
+  display: none;
 }
 .game-list li {
   display: flex;
   gap: 6px;
-  animation: rise-in 0.5s var(--ease-out) both;
+  animation: rise-in 0.45s var(--ease-out) both;
 }
 .game-open {
   flex: 1;
@@ -490,14 +659,21 @@
 }
 .game-open .game-turn {
   flex: none;
+  display: grid;
+  place-items: center;
   min-width: 58px;
-  padding: 3px 6px;
+  height: 30px;
+  padding: 0 6px;
   border: 1px solid rgba(242, 196, 109, 0.4);
   border-radius: 3px;
   background: var(--gold-soft);
   color: var(--gold);
   font-size: 13px;
-  text-align: center;
+}
+.game-open .game-turn.guest {
+  color: var(--accent);
+  border-color: var(--line-strong);
+  background: var(--accent-soft);
 }
 .game-open .game-meta {
   display: flex;
@@ -517,28 +693,22 @@
   font-weight: 400;
 }
 .game-list .danger {
-  width: 38px;
+  width: 40px;
   padding: 0;
 }
 .menu-message {
   padding: 10px 14px;
   border-radius: var(--radius);
   cursor: pointer;
+  animation: rise-in 0.4s var(--ease-out) both;
 }
 .menu-message.error {
-  background: rgba(110, 20, 28, 0.75);
+  background: rgba(110, 20, 28, 0.85);
   border: 1px solid rgba(255, 110, 110, 0.6);
 }
 .menu-message.info {
-  background: rgba(16, 60, 90, 0.75);
+  background: rgba(16, 60, 90, 0.85);
   border: 1px solid var(--line-strong);
-}
-.menu-footer {
-  margin-top: auto;
-  padding-top: 12px;
-  font-size: 11px;
-  color: var(--text-faint);
-  letter-spacing: 0.06em;
 }
 .connecting {
   display: flex;
@@ -559,21 +729,19 @@
     transform: rotate(360deg);
   }
 }
-@media (max-width: 700px) {
-  .menu-column {
-    padding: 28px 18px;
+@media (max-width: 900px) {
+  .menu-layout {
+    flex-direction: column;
+    padding: 0 20px;
+    overflow-y: auto;
   }
-  .menu-planet,
-  .menu-planet-rim {
-    opacity: 0.5;
+  .menu-nav {
+    width: auto;
+    padding-top: 28px;
   }
-}
-.logo.logo-row {
-  flex-direction: row;
-  gap: 18px;
-}
-.logo-row .logo-text {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+  .menu-pane-slot {
+    width: auto;
+    max-width: none;
+    padding: 0 0 24px;
+  }
 }

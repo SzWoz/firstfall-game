@@ -4,11 +4,11 @@ import { networkStock } from '@firstfall/sim/economy';
 import { cityForBuild, getMap } from '@firstfall/sim/queries';
 import { districtYield } from '@firstfall/sim/tileStats';
 import { useGameStore } from '../store/gameStore';
-import type { CSSProperties } from 'react';
+import { useState, type CSSProperties } from 'react';
 import { Icon, ResourceIcon } from './icons';
 import { resourcesText, statYieldText } from './yieldText';
 
-export function DistrictPicker() {
+function DistrictPicker({ open }: { open: boolean }) {
   const buildMode = useGameStore((s) => s.buildMode);
   const setBuildMode = useGameStore((s) => s.setBuildMode);
   const game = useGameStore((s) => s.game);
@@ -22,7 +22,7 @@ export function DistrictPicker() {
   const selectedTile = map && selection?.kind === 'tile' ? map.tiles[selection.at] : undefined;
   const target = selectedTile && !selectedTile.ownerCityId ? selectedTile : undefined;
   return (
-    <div className="panel district-picker">
+    <div className={`panel district-picker ${open ? 'open' : ''}`} aria-hidden={!open}>
       <div className="panel-header">
         <Icon id="build" size={16} />
         Build district
@@ -75,6 +75,33 @@ export function DistrictPicker() {
           })}
         </div>
       </div>
+    </div>
+  );
+}
+
+/**
+ * The build button beside the end turn orb; it slides the district picker out to its left.
+ * The picker stays out while a district is being placed.
+ */
+export function BuildDock() {
+  const buildMode = useGameStore((s) => s.buildMode);
+  const setBuildMode = useGameStore((s) => s.setBuildMode);
+  const [open, setOpen] = useState(false);
+  const shown = open || buildMode !== null;
+  return (
+    <div className="build-dock">
+      <DistrictPicker open={shown} />
+      <button
+        className={`dock-btn ${shown ? 'on' : ''}`}
+        title={shown ? 'Hide districts' : 'Build district'}
+        aria-label="Build district"
+        onClick={() => {
+          if (shown) setBuildMode(null);
+          setOpen(!shown);
+        }}
+      >
+        <Icon id={shown ? 'close' : 'build'} size={22} />
+      </button>
     </div>
   );
 }

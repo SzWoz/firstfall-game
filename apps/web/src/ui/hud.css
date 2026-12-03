@@ -317,29 +317,6 @@ button.end-turn {
 button.end-turn:hover:not(:disabled) {
   box-shadow: none;
 }
-.end-turn-label {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  padding: 8px 26px 8px 18px;
-  margin-right: -18px;
-  background: linear-gradient(90deg, rgba(8, 16, 29, 0.6), rgba(8, 16, 29, 0.95));
-  border: 1px solid var(--line-strong);
-  border-right: none;
-  border-radius: var(--radius) 0 0 var(--radius);
-  clip-path: polygon(12px 0, 100% 0, 100% 100%, 12px 100%, 0 50%);
-  line-height: 1.1;
-}
-.end-turn-label small {
-  font-size: 10px;
-  letter-spacing: 0.25em;
-  color: var(--text-dim);
-}
-.end-turn-label strong {
-  font-size: 19px;
-  letter-spacing: 0.1em;
-  color: #fff;
-}
 .end-turn-orb {
   position: relative;
   display: grid;
@@ -655,24 +632,112 @@ button.end-turn.busy .end-turn-orb::after {
   color: var(--text);
 }
 
-/* ---------- District picker (bottom dock) ---------- */
+/* ---------- Build dock: a button beside the end turn orb, the picker slides out left ---------- */
+.dock-row {
+  display: flex;
+  align-items: center;
+  gap: 22px;
+}
+.build-dock {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+button.dock-btn {
+  width: 54px;
+  height: 54px;
+  padding: 0;
+  border-radius: 50%;
+  color: var(--accent);
+  background:
+    radial-gradient(circle at 50% 30%, rgba(79, 214, 242, 0.25), transparent 60%),
+    linear-gradient(180deg, rgba(20, 40, 64, 0.95), rgba(7, 15, 28, 0.95));
+  border: 1px solid var(--line-strong);
+  box-shadow:
+    0 0 0 4px rgba(6, 12, 23, 0.85),
+    0 0 0 5px rgba(79, 214, 242, 0.25),
+    0 8px 20px -6px rgba(0, 0, 0, 0.8);
+}
+button.dock-btn:hover:not(:disabled) {
+  color: #fff;
+  box-shadow:
+    0 0 0 4px rgba(6, 12, 23, 0.85),
+    0 0 0 5px rgba(79, 214, 242, 0.6),
+    0 0 24px 2px var(--accent-glow);
+}
+button.dock-btn.on {
+  color: #fff;
+  border-color: var(--accent);
+  background:
+    radial-gradient(circle at 50% 30%, rgba(79, 214, 242, 0.55), transparent 65%),
+    linear-gradient(180deg, rgba(24, 70, 100, 0.95), rgba(8, 24, 40, 0.95));
+}
+button.dock-btn .icon {
+  transition: transform 0.3s var(--ease-out);
+}
+button.dock-btn.on .icon {
+  transform: rotate(90deg);
+}
 .district-picker {
   position: absolute;
-  bottom: 16px;
-  left: 50%;
-  transform: translateX(-50%);
-  max-width: calc(100vw - 280px);
-  animation: dock-in 0.7s var(--ease-out) 0.15s both;
+  right: calc(100% + 18px);
+  bottom: -14px;
+  max-width: calc(100vw - 230px);
+  transform-origin: right center;
+  opacity: 0;
+  visibility: hidden;
+  transform: translateX(40px) scaleX(0.92);
+  clip-path: inset(0 0 0 100%);
+  transition:
+    opacity 0.3s ease,
+    transform 0.45s var(--ease-out),
+    clip-path 0.45s var(--ease-out),
+    visibility 0s linear 0.45s;
 }
-@keyframes dock-in {
-  from {
-    opacity: 0;
-    transform: translate(-50%, 30px);
-  }
+.district-picker.open {
+  opacity: 1;
+  visibility: visible;
+  transform: none;
+  clip-path: inset(-20px -20px -20px -20px);
+  transition:
+    opacity 0.25s ease,
+    transform 0.45s var(--ease-out),
+    clip-path 0.5s var(--ease-out),
+    visibility 0s;
+}
+.district-picker .district-btn {
+  opacity: 0;
+  transform: translateX(20px);
+  transition:
+    opacity 0.3s ease,
+    transform 0.4s var(--ease-out),
+    border-color 0.15s,
+    box-shadow 0.15s;
+}
+.district-picker.open .district-btn {
+  opacity: 1;
+  transform: none;
+}
+.district-picker.open .district-btn:nth-child(4) {
+  transition-delay: 0.05s;
+}
+.district-picker.open .district-btn:nth-child(3) {
+  transition-delay: 0.1s;
+}
+.district-picker.open .district-btn:nth-child(2) {
+  transition-delay: 0.15s;
+}
+.district-picker.open .district-btn:nth-child(1) {
+  transition-delay: 0.2s;
+}
+.district-picker.open .district-btn:hover:not(:disabled) {
+  transform: translateY(-3px);
+  transition-delay: 0s;
 }
 .district-picker .panel-header {
   padding: 7px 14px;
   font-size: 14px;
+  white-space: nowrap;
 }
 .district-picker .panel-body {
   padding: 10px;

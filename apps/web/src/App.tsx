@@ -1,5 +1,5 @@
 import { Canvas } from '@react-three/fiber';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { canvasDpr } from './render/AdaptiveResolution';
 import { BattleView } from './render/battle/BattleView';
 import { PlanetView } from './render/PlanetView';
@@ -13,7 +13,13 @@ import { MainMenu } from './ui/MainMenu';
 export function App() {
   const view = useGameStore((s) => s.view);
   const clearSelection = useGameStore((s) => s.clearSelection);
-  const [intro, setIntro] = useState(shouldPlayIntro);
+  // The opening plays on every page load: 'playing' (menu hidden underneath), 'leaving' (the
+  // menu makes its entrance while the emblem flies into place), then 'done'.
+  const [intro, setIntro] = useState<'playing' | 'leaving' | 'done'>(() =>
+    shouldPlayIntro() ? 'playing' : 'done',
+  );
+  const onIntroLeave = useCallback(() => setIntro('leaving'), []);
+  const onIntroDone = useCallback(() => setIntro('done'), []);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -26,8 +32,8 @@ export function App() {
   if (view === 'menu')
     return (
       <>
-        <MainMenu />
-        {intro && <Intro onDone={() => setIntro(false)} />}
+        <MainMenu revealed={intro !== 'playing'} handoff={intro !== 'done'} />
+        {intro !== 'done' && <Intro onLeave={onIntroLeave} onDone={onIntroDone} />}
       </>
     );
 
