@@ -23,6 +23,13 @@ plan at the same time).
 The map moves from "one unit per tile" to **armies**: a tile holds at most one army of up to
 `BALANCE.armySize` (6) units of one owner.
 
+**As built (slice 0 done):** armies are derived, not stored: the units of one owner on a tile are
+its army (`unitsAt`), so there is no `Army` record and no save migration. Commands are
+`moveUnits { unitIds, to }` (a subset splits, moving onto a friendly army merges) and
+`attack { unitIds, target }`. The planned `Army` state, `splitArmy` / `mergeArmy` and the
+migration below are not needed. Nest levels, capacity and the respawn timer are in
+`sim/data/fauna.ts` (`NEST_LEVELS`). The battle brood fields of `NEST_LEVELS` come with slice 3.
+
 - State: `Army { id, owner, planetId, pos, unitIds }` in `GameState.armies`; a `Unit` gets
   `armyId` instead of its own `pos`. Plain data (rule 2). This changes the state shape, so it
   needs `CURRENT_SAVE_VERSION` + a `migrateSave` step: every old unit becomes its own army of 1.
@@ -336,8 +343,8 @@ both are in (server side), which this design already allows.
 
 - `render/battle/BattleView.tsx`: a third view next to `SystemView` and `PlanetView`. The field is
   a flat patch textured with the same terrain looks (`render/terrain/looks.ts`), with obstacles,
-  the district's building and upgrade models (`render/models/`) placed on it, and simple unit
-  geometry (rule 11).
+  the district's building and upgrade models (`render/models/`) placed on it, and the animated
+  unit squads (`render/units/`, rule 11).
 - Transition: the camera flies into the defended hex on the globe (`flyTo`), then cross-fades into
   the battle view; back out the same way when the battle ends.
 - **Planning UI:**
@@ -392,6 +399,264 @@ timeline, RNG and ending are generic; movement, sight and cover live in the fiel
    - injuries instead of plain hp carry-over (to decide);
    - first air strike.
 5. **Space battles** on the shared engine.
+
+### As built (slice 1)
+
+Slice 1 is done: `packages/sim/src/battle/` plus `sim/data/battlefield.ts`, map integration,
+commands and protocol schemas, tests in `sim/src/battle/*.test.ts`. `SIM_VERSION` is 12. No
+web UI yet; the battle view (slice 2) uses the API below.
+
+**Modules**
+
+- `battle/hexgrid.ts`: flat axial hex grid, integer only: `Axial`, `HEX_DIRS` (ring order),
+  `hexDistance`, `hexNeighbors`, `hexRotate`, `hexesInRange`, `hexLine` (cube line with a fixed
+  integer nudge).
+- `battle/field.ts`: `generateBattleField(state, planetId, at, seed)` and the field geometry:
+  `cellIdOf` / `axialOf`, `fieldCell`, `fieldNeighbors`, `fieldDistance`, `isOpenCell`,
+  `enterCost`, `hasLineOfSight`, `coverAgainst`, `patchCells`, `patchOfMapCell`.
+- `data/battlefield.ts`: `OBSTACLES` (tree, boulder, rock, crystal, vent, mound: cover 1 or 2,
+  sight `clear` / `thick` / `block`; all impassable), `PATCH_RULES` (`terrain`, `river`,
+  `feature`; each rule scatters obstacle clusters, `slow` and `high` cells; water patches are
+  `blocked`), `PATCH_CLEAR_RADIUS`.
+- `battle/query.ts` (read-only, for the view): `battleUnit`, `targetOf`, `enemyTargets`,
+  `occupiedCells`, `searchField` / `fieldPath`, `battlePath(battle, unitId, to)`,
+  `battleReachable(battle, unitId, ap?)` (cell → AP cost), `moveApCost`, `stepApCost`,
+  `hitChanceFrom(field, type, from, to, mode)`, `battleHitChance(battle, shooterId, targetId,
+mode)`, `expectedDamage`, `sightFrom`, `battleVisibleCells(battle, owner)`,
+  `battleOrdersError(battle, owner, orders)`, `BATTLE_STANCES`, `MAX_ORDER_STEPS` (6),
+  `MAX_PATH_CELLS` (32).
+- `battle/resolve.ts`: `resolveRound(battle, playerOrders, aiOrders) => { battle, events }`
+  (pure), `moveRate`, `freeCellsInPatch`, `enterReinforcements`, `battleOutcome`, the
+  `BattleEvent` type.
+- `battle/ai.ts`: `aiOrders(battle, owner)`.
+- `battle/engage.ts` (map side): `battlesOf`, `getBattle`, `battleOfUnit`, `isEngaged`,
+  `isQueued`, `isTileInBattle`, `openBattle`, `refreshBattle`, `joinReinforcements`,
+  `playRound(draft, battleId, orders | 'auto')`, `retreatFromBattle`, `autoPlayBattles`,
+  `resetBattleRounds`.
+
+**State** (`types.ts`, all plain JSON): `GameState.battles?: BattleState[]` (in id order; the key
+is removed when the last battle ends, so no save version bump). `BattleState { id, planetId, at,
+attacker, defender, round, roundsThisTurn, rngState, field, units, structures, queues, result? }`.
+`BattleField { patchRadius, span, offset, cells, patches }`: `cells` is a dense axial box, cell id
+= `(r + offset) * span + (q + offset)`, `null` outside the field; `patches[0]` is the defended
+tile, `patches[i + 1]` its map neighbor i (ring order), each a hex of radius
+`BALANCE.battlePatchRadius` (4, 61 cells) centered `hexRotate({ q: 5, r: 4 }, i)` from the
+middle. `BattleCell { q, r, patch, terrain, obstacle?, blocked?, slow?, high?, river? }`.
+`BattleUnit { id (= map unit id), owner, type, cell, hp, ap, stance }`. `BattleStructure { id,
+kind: 'nest', owner, cell, hp, defense }` (id `nest-<mapCell>`). `queues: Record<Owner,
+ReinforcementEntry[]>` with `{ unitId, type, hp, patch }`. `BattleResult { winner, reason:
+'annihilation' | 'retreat' | 'timeout' }`. Sides are owners (`'player' | 'fauna'`).
+
+**Orders** (`UnitOrder`, validated by `battleOrdersError` and `UnitOrderSchema`):
+`{ unitId, stance: 'overwatch' | 'hold' | 'advance' | 'retreat', steps: BattleStep[] }`, steps in
+order: `{ kind: 'move', path: BattleCellId[] }` (adjacent open cells, starting next to where the
+unit is at that point), `{ kind: 'shoot', target }` (ranged units), `{ kind: 'melee', target }`
+(melee units); `target` is a unit id or structure id. A move costs `ceil(points / speed)` AP
+(slow cells 2 points), a shot or strike 1 AP; the total must fit the unit's AP. Units without
+orders keep their stance and have no steps.
+
+**Events** (`BattleEvent`, every one has `tick`, 0..`battleRoundTicks`): `move { unitId, from,
+to }`, `stop { unitId, at }`, `aim { unitId, target, mode }` (a shot or strike starts; reactions
+land in the same tick), `cancel { unitId, target }` (target gone, AP refunded), `hit { unitId,
+target, damage, chance, mode }`, `miss { unitId, target, chance, mode }`, `death { id, by }` (unit
+or structure), `enter { unitId, owner, cell }` (reinforcement, at the end of a round),
+`end { result }`. `mode` is `aimed`, `overwatch`, `advance` or `melee`. The client gets the
+timeline by running `resolveRound` on the state before the round with the same orders, or by
+calling `playRound` on a clone.
+
+**Commands**: `attack { unitIds, target }` now opens a battle; `battleOrders { battleId, orders }`
+(the fauna's orders come from `aiOrders`, the round is resolved in the same action; rejected
+after `battleRoundsPerTurn` rounds this turn), `battleAutoResolve { battleId }` (rest of this
+turn's rounds, AI for both sides), `battleRetreat { battleId }`. Schemas: `BattleStepSchema`,
+`UnitOrderSchema` and the three actions in `GameActionSchema` (Exact check passes).
+
+**Numbers** (`BALANCE`): `battleRoundTicks` 50, `battleAp` 2, `battleRoundsPerTurn` 3,
+`battleMaxUnits` 12, `battleMaxRounds` 12, `battlePatchRadius` 4, half / full cover 20 / 40,
+`battleRangePenalty` 5 per cell beyond half range, `battleHighGround` +15, overwatch / advance
+penalties 15 / 25, hit chance clamped 5..95, `battleWaitTicks` 3. `UnitDef.tactical`: marine
+ap 2, speed 4, range 7, aim 70, aimTicks 8, initiative 5, sight 8; crawler ap 2, speed 6, range 1
+(melee), aimTicks 4, initiative 7, sight 7.
+
+**Simplifications and deviations**
+
+- Battle units' hp are written to the map after **every round**, and units killed in a round are
+  removed from the map at once (not only when the battle ends), so the map, upkeep and the HUD
+  always agree with the battle. A nest destroyed mid-battle becomes plains at once.
+- Reinforcements: every non-engaged army of a side standing on one of the battle's 7 map hexes
+  (the defended tile included) joins that side's queue at the start of each map turn (end of
+  `endTurn`), not only armies "next to both the attacker and the defended tile". Queued units
+  enter whenever their side has fewer than 12 on the field: right after joining, and at the end
+  of every round (so at the cap, one enters per death). They enter at the free cell nearest their
+  patch's center, not at the patch edge. A queued unit that moves off the 7 hexes, dies or gets
+  engaged elsewhere leaves the queue (`refreshBattle`, before every round).
+- A tile already fought over (or holding engaged units) can't be attacked again; armies join as
+  reinforcements instead. Fauna packs skip prey on such tiles and don't strike from them.
+- Turrets don't fire on the map at fauna engaged in a battle (they have no battle role yet).
+  Nests keep spawning on the map during a battle; the spawned units join as reinforcements.
+- No fauna brood, no districts, buildings, upgrades, traits or side abilities on the field yet
+  (slice 3). `PATCH_RULES` has rows only for terrain, river and feature.
+- Line of sight ignores obstacles right next to the shooter or the target (leaning out of
+  cover; adjacent cover counts as cover instead). Cover is the best obstacle next to the target
+  that is closer to the shooter than the target. No flanking bonus beyond losing cover. No fog
+  of war in the resolver: shots need range and line of sight only; `battleVisibleCells` is for
+  the view and the AI.
+- Cell conflicts are resolved against the occupancy at the start of the tick: a mover waits for
+  an occupied cell (giving up after `battleWaitTicks`), two movers into one free cell go by
+  initiative then id, a swap stops both. The loser stops but keeps its later steps.
+- Overwatch reacts only while the unit has no steps left and AP to spend (one reaction per AP),
+  firing at once with the overwatch penalty. `advance` fires one snap shot per round while
+  moving, only with AP not needed by its remaining steps. `retreat` reacts to the first hit
+  (1 AP, best cover against the shooter within one AP of movement). Leaving the field by the
+  deployment edge is not implemented; retreat is the `battleRetreat` command only.
+- Crawler AI charges the nearest visible enemy unit (or, seeing none, any enemy), each to a
+  different free cell next to it; no flanking logic. Player auto AI compares two shots from its
+  cell with one shot from a cell within 1 AP plus a cover bonus (`COVER_WEIGHT`), else advances
+  1 AP towards the nearest enemy on overwatch.
+- Both sides wiped out at once: the defender wins. After `battleMaxRounds` rounds the defender
+  wins (`timeout`).
+- PvE only: sides are owners, and `battleRetreat` always retreats the player's side.
+
+**Left for later slices:** the battle view (2); districts, walls, turret traits, abilities and the
+nest brood with `NEST_LEVELS` battle fields (3); leaving by the deployment edge, fog of war in
+the resolver, flanking bonus (4).
+
+### As built (slice 2)
+
+The battle view MVP is done, web only (no sim changes, `SIM_VERSION` stays 12).
+
+- **Store** (`store/gameStore.ts`, helpers in `store/battle.ts`): view `'battle'` with
+  `battleView { battleId }`; `openBattle` / `closeBattle` are pure view changes. `battlePlan
+{ battleId, selected, orders }` holds the drafted orders (kept when you leave and come back to
+  the same battle); `clickBattleCell` selects an own unit, adds a move step (path from
+  `battlePath` on `plannedBattle`, the battle with the unit moved to its planned end cell and
+  its AP reduced) or an attack step (`shoot` / `melee` by `tactical.melee`). `setBattleStance`,
+  `clearBattleOrders`, `submitBattleOrders` (`battleOrders`), `autoResolveBattle`
+  (`battleAutoResolve`), `retreatBattle` (`battleRetreat`), `replayBattleRound`.
+- **Playback:** before dispatching, `previewRounds` runs the same steps as `playRound` on a clone
+  (`refreshBattle`, early outcome, `aiOrders` for the fauna, `resolveRound`), one round for
+  orders or all rounds left for auto-resolve, and keeps `{ before, after, events }` per round in
+  `battlePlayback`. Its `after` equals the battle in the new state (checked in the browser). An
+  ended battle is gone from the state, so the view shows the last `after` and the result.
+- **View** (`render/battle/BattleView.tsx`, `layout.ts`): instanced hex prisms (terrain color,
+  water low, high cells raised, rivers blue), obstacles as primitives (cones, dodecahedrons,
+  octahedrons, vents, mounds), units as animated squads (`UnitSquad`, `render/units/`) with hp bars, the nest as a dome.
+  Planning shows reachable cells (blue), attackable enemies (red), ghost paths and attack lines
+  with the hit chance from the planned firing cell. Playback runs at 10 ticks/s: positions are
+  interpolated along `move` events, hits and misses are tracer lines, the dead fade out, entering
+  reinforcements appear at their tick; rounds of an auto-resolve play one after another.
+  Camera: drei `OrbitControls` (drag turns, right drag pans, wheel zooms).
+- **Panel** (`ui/BattlePanel.tsx`): round, rounds left this turn, both sides' field and queue
+  counts (and nest hp), your units with hp, planned AP, stance buttons, steps (with hit chance)
+  and clear; Execute round (disabled with the reason from `battleRoundError` /
+  `battleOrdersError`), Auto-resolve, Clear orders, Replay round, Retreat, Map; "Battle over"
+  with the result once it ends.
+- **Map:** a red ring with crossed bars and a strength label over every battle's defended tile
+  (click opens the battle), a red ring under engaged units, a "Battles" list in the HUD, and the
+  first End turn click lists the battles that will be auto-played ("End turn anyway" confirms).
+  A map attack opens the new battle's view at once.
+
+**Known gaps:** no camera fly-in / cross-fade from the globe, no terrain photo textures or
+district models on the field, no threat ranges or overwatch cones, no damage preview (only hit
+chance), no fog of war display, the end-turn warning doesn't flag losing battles or threatened
+cities, no after-turn battle report, the "nearby armies" panel is missing, and orders drafted
+for a unit are not re-validated when the battle changes under them (a stale plan just shows the
+validation error until cleared).
+
+### As built (slice 3, partial)
+
+Districts, the turret trait and the nest brood are done in the sim (`SIM_VERSION` 13); the
+battle view draws them with simple primitives.
+
+- **Districts on the field** (`addDistrict` in `battle/field.ts`, data in `PATCH_RULES.district`
+  / `PATCH_RULES.upgrade`): a district tile's patch (defended tile or neighbor, whichever side
+  attacks) gets one `building` obstacle (full cover, blocks sight) per built slot, `buildingRing`
+  (2) cells from the center, slot i of n in direction `floor(6i / n)`. `perimeterWall` places
+  `wall` obstacles on the ring 3 cells from the center with 3 gates 2 cells wide (river cells
+  stay open). Structures are placed before the terrain and feature scatter, so scatter avoids
+  them.
+- **Turret trait:** `defenseTurret` adds a `BattleTrait { id: 'turret-<mapCell>-<slot>', kind:
+'turret', owner: 'player', patch, cell, attack }` to `BattleField.traits` (cities belong to the
+  player). In `resolveRound`, an enemy entering a cell of that patch takes one automatic shot
+  (always hits, `rollDamage(turretAttack, defense)` with the battle RNG), at most once per round
+  per turret, before overwatch reactions. It shows up as a `hit` event with `mode: 'turret'` and
+  `unitId` = the trait id. `runTurrets` skips every district whose map cell is a patch of an
+  ongoing battle (no double counting).
+- **Nest brood** (`brood` in `battle/engage.ts`, `NEST_LEVELS.broodEvery` / `broodCount`): after
+  every round with no result while the nest structure stands, if `round % broodEvery === 0`, the
+  battle RNG rolls the count and each unit's type (tiers of the nest's level). Each is created at
+  once as a map unit on the nest tile (`homeNest` = the nest, full hp) and pushed onto the fauna
+  queue at patch 0, then `enterReinforcements` lets it enter next to the nest while the side has
+  room (else it waits in the queue). `stepBattle` (resolve, write back, brood) is shared by
+  `playRound` and the client's round preview, so playback matches.
+- **Burrow back:** when a battle at a nest ends (`finishBattle`) and the nest still stands, its
+  living fauna above `NEST_LEVELS.capacity` are removed (keep highest tier, then most hp, then
+  lowest id).
+- **View:** buildings are octagonal blocks with a glowing band, walls are low hex blocks, cells of
+  a turret-covered patch are tinted orange; turret shots draw tracers from the patch center.
+- Tests: `battle/structures.test.ts`.
+
+**Left:** see "As built (slice 3, rest)" below.
+
+### As built (slice 3, rest)
+
+Side abilities, the battle roles of boost upgrades and the swarm brood are done
+(`SIM_VERSION` 14).
+
+- **Traits** (`BattleTrait`, `addDistrict` in `battle/field.ts`): every district upgrade with a
+  battle role adds one trait to its patch, owned by the player: `turret-<mapCell>-<slot>`
+  (`attack`), `wall-<mapCell>-<slot>` (the ring's `gates`, open cells only) and
+  `support-<mapCell>-<slot>` for boost upgrades. `PATCH_RULES.upgrade[id].ability` names the
+  side ability the trait gives; `BATTLE_ABILITIES` (`data/battlefield.ts`) holds each
+  ability's cooldown, target kind, radius, range, sight rule and effect numbers.
+- **Abilities** (all act at tick 0 of the round they are ordered for, on the units standing in
+  their cells then; the effect follows the unit, not the cell):
+
+  | Upgrade                    | Ability                           | Target                                                                                                               | Effect                                                                                         | Cooldown |
+  | -------------------------- | --------------------------------- | -------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- | -------- |
+  | defense turret             | suppressing fire                  | area r 1, within 9 of the patch center and in its line of sight (the district's own walls and buildings don't block) | enemies: −25 aim this round (a suppressed melee strike rolls, 75%), −1 AP next round           | 2        |
+  | perimeter wall             | seal gates                        | the wall's gates                                                                                                     | gate cells stop every mover for the round (like a structure; a unit standing in one may leave) | 3        |
+  | crop drones                | spotting                          | area r 2, within 12, no sight needed                                                                                 | this side's shots at enemies there +15 aim this round                                          | 2        |
+  | auto haulers               | supply drop                       | area r 1, within 12                                                                                                  | own units there +1 AP next round                                                               | 3        |
+  | fusion cell, holo training | none (no battle role, props only) |                                                                                                                      |                                                                                                |          |
+
+  "Next round" AP changes are applied at the AP refill at the end of the round (`ap` stays plain
+  battle state); cooldowns are `BattleState.cooldowns` (trait id → first round it is ready).
+  Aim changes are clamped like any hit chance; spotting never lowers a melee strike below 100.
+
+- **Orders:** `battleOrders { battleId, orders, abilities? }` with `AbilityUse { ability, source,
+target? }` (`AbilityUseSchema`, Exact check). `battleAbilitiesError` validates (own trait
+  giving that ability, once each, ready, target in reach); read-only helpers for the view:
+  `battleAbilities`, `battleTrait`, `abilityReadyIn`, `abilityReach`, `abilityCells`,
+  `abilityTargetError`, `cellsInRadius`. The resolver takes both sides' uses
+  (`resolveRound(battle, playerOrders, aiOrders, abilities)`) and emits `ability { owner,
+ability, source, target?, cells, units }` events.
+- **AI** (`aiAbilities`): the player's auto AI uses every ready ability: area abilities on the
+  reachable cell covering the most visible enemy units (supply drop: own units), seal gates
+  while a visible enemy unit is within 3 cells of a gate. The fauna has no traits, so no
+  abilities.
+- **Swarm brood** (`brood` / `swarmRejoin` in `battle/engage.ts`): a battle against a fauna army
+  on a tile without a nest stores `BattleState.swarm { at, nest?, pool, spawned }`: the
+  swarm's map tile (the attackers' tile when the fauna attacks, the defended tile when it
+  defends), its home nest (`homeNest` of its lowest-id unit) and a pool of its starting unit
+  count. It broods like a nest, at the home nest's current level (level 1 when it has none
+  left), capped by the pool. Brood units are map units on the swarm's tile, so they burrow in
+  at the free cell nearest that patch's center (not at the literal field edge). After the
+  battle, surviving brood units join the army on the swarm's tile while it has fewer than 6
+  (highest tier, then most hp, then id first; none if the tile was lost); the overflow moves to
+  the home nest while the nest's fauna stay within its capacity (and the nest tile within 6),
+  the rest is removed. During the battle the swarm's tile may hold more than 6 fauna.
+- **View:** ability buttons in the battle panel (cooldown shown as "ready in n"); an area
+  ability first waits for a target click (its reach is tinted orange); planned and played
+  abilities show as colored cell marks (suppression red, spotting green, supply yellow), sealed
+  gates as cyan shield cylinders. A hovering turret model over the turret's patch center fires
+  orange tracers; brood and reinforcements rise out of the ground as they enter. The battle
+  marker on the globe got a larger invisible hit target (clicks through its ring used to select
+  the army underneath).
+- Tests: `battle/abilities.test.ts`, swarm tests in `battle/structures.test.ts`.
+
+**Left:** turret shots that can miss; ability hit-chance previews in the planning view (the
+shown hit chance ignores planned spotting); fog of war (spotting only gives aim for now);
+a brood entry at the true field edge.
 
 ## Open questions
 

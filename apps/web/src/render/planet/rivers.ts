@@ -19,9 +19,12 @@
 import { cellAtDirection, cellsInRange, type CellId, type SphereGrid } from '@firstfall/sim/grid';
 import { makeFractalNoise, subSeed } from '@firstfall/sim/noise';
 import type { PlanetMap } from '@firstfall/sim/types';
-import { BASE_PLANET_RADIUS, LAND_SCALE } from './surface';
+import { BASE_PLANET_RADIUS, LAND_SCALE, WORLD_SCALE } from './surface';
 
-/** Tuning knobs (world units: a cell is ~1.4 across on every planet). */
+/**
+ * Tuning knobs, lengths and heights in tuned units (world units / WORLD_SCALE; a cell is ~1.4
+ * tuned units across on every planet). `createRiverCarver` scales them to world units.
+ */
 export const RIVER_LOOK = {
   /** Dense course spacing along the river. */
   step: 0.06,
@@ -66,6 +69,25 @@ export const RIVER_LOOK = {
   /** Lowest water level (just under the sea surface, where the river meets the ocean). */
   seaWater: -0.02,
 };
+
+/** Knobs that are not lengths or heights (ratios, exponents, multiples of a width). */
+const UNITLESS = new Set<keyof typeof RIVER_LOOK>([
+  'halfBase',
+  'halfScale',
+  'halfPower',
+  'widthJitter',
+  'meanderWave',
+  'meanderAmp',
+  'valleyScale',
+]);
+
+/** RIVER_LOOK with every length and height multiplied by `unit`. */
+function scaledLook(unit: number): typeof RIVER_LOOK {
+  const out = { ...RIVER_LOOK };
+  for (const k of Object.keys(out) as (keyof typeof RIVER_LOOK)[])
+    if (!UNITLESS.has(k)) out[k] *= unit;
+  return out;
+}
 
 /** A river resampled for rendering; all heights and lengths in world units. */
 export interface RiverCourse {
@@ -112,7 +134,7 @@ export function createRiverCarver(
   cellSpacing: number,
   ground: (x: number, y: number, z: number) => number,
 ): RiverCarver {
-  const L = RIVER_LOOK;
+  const L = scaledLook(WORLD_SCALE);
   const seed = map.detailSeed;
   const jitter = makeFractalNoise(subSeed(seed, 24), {
     frequency: (30 * radius) / BASE_PLANET_RADIUS,
@@ -431,7 +453,7 @@ export function createRiverCarver(
           bestWater = w;
           bestE = e;
         }
-        const strength = 0.45 + 0.55 * smoothstep(0.03, 0.2, e);
+        const strength = 0.45 + 0.55 * smoothstep(0.03 * WORLD_SCALE, 0.2 * WORLD_SCALE, e);
         const wt = (1 - smoothstep(0.7 * e, wr, d)) * strength;
         if (wt > wet) wet = wt;
       }

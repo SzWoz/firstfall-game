@@ -1,7 +1,7 @@
 import { TERRAIN } from './data/terrain';
 import type { CellId } from './grid';
-import { getMap, neighborsOf } from './queries';
-import type { GameState, PlanetMap, Unit } from './types';
+import { getMap, hasArmyRoom, neighborsOf } from './queries';
+import type { GameState, Owner, PlanetMap, Unit } from './types';
 
 export interface PathSearch {
   /** Minimal movement cost to reach each cell. */
@@ -97,25 +97,56 @@ export function reconstructPath(search: PathSearch, to: CellId): CellId[] | unde
   return path;
 }
 
-export function occupiedTiles(state: GameState, planetId: string, except?: string): Set<CellId> {
+/** Cells holding a unit not listed in `except` (fauna pathing: no stacking on the way). */
+export function occupiedTiles(
+  state: GameState,
+  planetId: string,
+  except: string | ReadonlySet<string> = new Set(),
+): Set<CellId> {
+  const skip = typeof except === 'string' ? new Set([except]) : except;
   const out = new Set<CellId>();
   for (const u of Object.values(state.units)) {
-    if (u.planetId === planetId && u.id !== except) out.add(u.pos);
+    if (u.planetId === planetId && !skip.has(u.id)) out.add(u.pos);
   }
   return out;
 }
 
-/** Cells the unit can move to this turn, with their cost. Excludes its own cell. */
-export function reachableTiles(state: GameState, unit: Unit): Map<CellId, number> {
-  const map = getMap(state, unit.planetId);
+/** Cells holding units of an owner other than `owner`: an army can't pass through them. */
+export function hostileTiles(state: GameState, planetId: string, owner: Owner): Set<CellId> {
+  const out = new Set<CellId>();
+  for (const u of Object.values(state.units)) {
+    if (u.planetId === planetId && u.owner !== owner) out.add(u.pos);
+  }
+  return out;
+}
+
+/**
+ * Cells a group of units on one tile (see `unitGroup`) can move to together this turn, with
+ * their cost. The group moves as far as its slowest unit; it may pass through friendly armies
+ * but only stop where all of it fits (`BALANCE.armySize`). Excludes its own cell.
+ */
+export function reachableTiles(
+  state: GameState,
+  group: Unit | readonly Unit[],
+): Map<CellId, number> {
+  const units = Array.isArray(group) ? (group as readonly Unit[]) : [group as Unit];
+  const first = units[0];
+  if (!first) return new Map();
+  const map = getMap(state, first.planetId);
   if (!map) return new Map();
+  const moves = Math.min(...units.map((u) => u.movesLeft));
   const search = searchPaths(
     map,
-    unit.pos,
-    occupiedTiles(state, unit.planetId, unit.id),
-    unit.movesLeft,
+    first.pos,
+    hostileTiles(state, first.planetId, first.owner),
+    moves,
   );
-  const out = new Map(search.cost);
-  out.delete(unit.pos);
+  const ids = new Set(units.map((u) => u.id));
+  const out = new Map<CellId, number>();
+  for (const [cell, cost] of search.cost) {
+    if (cell === first.pos) continue;
+    if (hasArmyRoom(state, first.planetId, cell, first.owner, units.length, ids))
+      out.set(cell, cost);
+  }
   return out;
 }

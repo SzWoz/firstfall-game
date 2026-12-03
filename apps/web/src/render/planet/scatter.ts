@@ -13,7 +13,7 @@ import {
 } from 'three';
 import { cellCenter, cellCorners, type CellId, type Vec3 } from '@firstfall/sim/grid';
 import type { City, PlanetMap, Tile } from '@firstfall/sim/types';
-import type { PlanetSurface } from './surface';
+import { WORLD_SCALE, type PlanetSurface } from './surface';
 
 /** Deterministic visual-only hash of (cell, index, salt) to [0, 1). */
 export function hash01(cell: number, i: number, salt: number): number {
@@ -62,7 +62,7 @@ export function groundSpot(surface: PlanetSurface, dir: Vec3, cell: CellId): Gro
   return {
     dir,
     height: s.height,
-    river: s.wet > 0.2 || s.water >= s.height - 0.01,
+    river: s.wet > 0.2 || s.water >= s.height - 0.01 * WORLD_SCALE,
   };
 }
 

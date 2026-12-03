@@ -1,6 +1,7 @@
 import { Canvas } from '@react-three/fiber';
 import { useEffect } from 'react';
 import { canvasDpr } from './render/AdaptiveResolution';
+import { BattleView } from './render/battle/BattleView';
 import { PlanetView } from './render/PlanetView';
 import { SystemView } from './render/SystemView';
 import { useGameStore } from './store/gameStore';
@@ -28,7 +29,7 @@ export function App() {
         shaders, textures and uploaded globe meshes. Each view brings its own camera.
       */}
       <Canvas dpr={canvasDpr()} onPointerMissed={clearSelection}>
-        {view === 'planet' ? <PlanetView /> : <SystemView />}
+        {view === 'planet' ? <PlanetView /> : view === 'battle' ? <BattleView /> : <SystemView />}
       </Canvas>
       <HUD />
     </div>

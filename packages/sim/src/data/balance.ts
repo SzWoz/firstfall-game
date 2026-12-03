@@ -15,9 +15,13 @@ export const BALANCE = {
   baseUnitCap: 2,
   nestMaxHp: 15,
   nestDefense: 4,
-  /** Nests spawn when turn % interval === 0. */
-  nestSpawnInterval: 3,
-  maxFaunaPerNest: 2,
+  /** A nest gains a level every this many turns since its last level-up (see NEST_LEVELS). */
+  nestLevelUpTurns: 25,
+  /**
+   * Most units of one owner on a tile. The units of one owner on a tile form an army: they move
+   * and attack together, and armies merge or split by moving units between tiles.
+   */
+  armySize: 6,
   /** Fauna wandering is leashed to this distance from their nest when idle. */
   faunaLeash: 5,
   /** Damage formula scale; see sim/combat.ts. */
@@ -25,4 +29,33 @@ export const BALANCE = {
   /** Resources stolen from the raided city's own stock when fauna raids its center. */
   raidLoss: { food: 4, materials: 4, ore: 2, alloys: 2 } satisfies Partial<Resources>,
   logLimit: 40,
+
+  // Tactical battles (sim/battle/, docs/tactical-combat.md).
+  /** Fixed ticks per battle round (10 ticks = 1 s of playback). */
+  battleRoundTicks: 50,
+  /** Action points per unit per round (also `UnitDef.tactical.ap`). */
+  battleAp: 2,
+  /** Rounds a battle may play per map turn. */
+  battleRoundsPerTurn: 3,
+  /** Most units of one side on the battlefield; the rest wait in the reinforcement queue. */
+  battleMaxUnits: 12,
+  /** After this many rounds the attacker withdraws. */
+  battleMaxRounds: 12,
+  /** Radius of the patch of battle cells one map hex becomes. */
+  battlePatchRadius: 4,
+  /** Aim penalty of half / full cover facing the shooter. */
+  battleHalfCover: 20,
+  battleFullCover: 40,
+  /** Aim lost per cell beyond half the weapon's range. */
+  battleRangePenalty: 5,
+  /** Aim gained shooting from high ground at a lower target. */
+  battleHighGround: 15,
+  /** Aim penalty of an overwatch reaction shot and of an advancing snap shot. */
+  battleOverwatchPenalty: 15,
+  battleAdvancePenalty: 25,
+  /** Hit chance is clamped to this range (percent). */
+  battleMinHit: 5,
+  battleMaxHit: 95,
+  /** Ticks a mover waits for an occupied cell to clear before it gives up the move. */
+  battleWaitTicks: 3,
 } as const;

@@ -2,10 +2,14 @@ import { Matrix4, Quaternion, Vector2, Vector3, type PerspectiveCamera, Raycaste
 import { CLICK_DRAG_TOLERANCE } from '../input';
 import { BASE_PLANET_RADIUS } from './surface';
 
-/** Closest zoom: the camera stays at least this high above sea level (world units). */
-export const MIN_HEIGHT = 3;
+/** Closest zoom: camera-to-focus distance, in cell spacings (a squad fills much of the view). */
+const MIN_DISTANCE_CELLS = 0.55;
+/** The camera stays at least this high above the ground under it, in cell spacings. */
+const MIN_CLEARANCE_CELLS = 0.12;
 /** Initial distance from the camera to the focus point (world units, same on every planet). */
 const START_DISTANCE = BASE_PLANET_RADIUS * 1.1;
+/** Exponential approach rate of the focus height to the ground under the focus (1/s). */
+const LIFT_RATE = 8;
 /** Initial tilt (radians from straight down). */
 const START_TILT = 0.25;
 /** Farthest zoom: camera-to-focus distance, in planet radii. */
@@ -43,7 +47,7 @@ interface Drag {
   y: number;
   /** Past the click threshold: the camera moves and the release is no click. */
   active: boolean;
-  /** Left drag: the globe point held under the cursor (world, on the sea-level sphere). */
+  /** Left drag: the globe point held under the cursor (world, on the focus sphere). */
   grab: Vector3 | null;
   /** Left drag without a usable grab point: pixels moved since the last frame. */
   pendingX: number;
@@ -68,6 +72,15 @@ interface Drag {
 export class GlobeCameraController {
   /** Sea-level radius of the globe. */
   private R = BASE_PLANET_RADIUS;
+  /** Mean distance between neighboring cell centers (world units). */
+  private cell = BASE_PLANET_RADIUS / 13;
+  /** Height of the visible top above sea level at a unit direction (see `setGround`). */
+  private ground: (dir: Vector3) => number = () => 0;
+  /**
+   * Height of the focus point above sea level: the rig orbits the ground under the focus, so
+   * close up the camera turns around the point it looks at, also on high ground.
+   */
+  private lift = 0;
   private readonly frame = new Quaternion();
   private distance = START_DISTANCE;
   private targetDistance = START_DISTANCE;
@@ -90,6 +103,7 @@ export class GlobeCameraController {
   private readonly rightTmp = new Vector3();
   private readonly fwdTmp = new Vector3();
   private readonly upTmp = new Vector3();
+  private readonly groundTmp = new Vector3();
   /**
    * Canvas rectangle, read at each press and wheel event: per-frame picking during a drag or
    * zoom then never forces a layout.
@@ -103,9 +117,22 @@ export class GlobeCameraController {
     private readonly dom: HTMLElement,
   ) {}
 
-  /** Recenter on a direction (unit vector from the planet center), north up. */
-  reset(focus: Vector3, radius: number): void {
+  /**
+   * Height above sea level (world units) of the visible top at a unit direction: keeps the
+   * camera above hills and mountains and the focus on the ground.
+   */
+  setGround(ground: (dir: Vector3) => number): void {
+    this.ground = ground;
+    this.lift = Math.max(0, ground(this.focusDirection()));
+  }
+
+  /**
+   * Recenter on a direction (unit vector from the planet center), north up. `cellSpacing` (world
+   * units) sets the closest zoom.
+   */
+  reset(focus: Vector3, radius: number, cellSpacing: number): void {
     this.R = radius;
+    this.cell = cellSpacing;
     const up = focus.clone().normalize();
     const north = Y_AXIS.clone().addScaledVector(up, -up.y);
     if (north.lengthSq() < 1e-8) north.set(0, 0, -1).addScaledVector(up, -up.z);
@@ -116,6 +143,7 @@ export class GlobeCameraController {
     this.tilt = START_TILT;
     this.velocity.set(0, 0, 0);
     this.zoomAnchor = null;
+    this.lift = Math.max(0, this.ground(up));
     this.clampDistance();
     this.distance = this.targetDistance;
     this.applyPose();
@@ -173,6 +201,8 @@ export class GlobeCameraController {
   /** Advance damping and panning by `dt` seconds and write the camera pose. */
   update(dt: number): void {
     dt = Math.min(Math.max(dt, 0), 0.1);
+    const lift = Math.max(0, this.ground(this.poseUp.copy(Z_AXIS).applyQuaternion(this.frame)));
+    this.lift += (lift - this.lift) * (1 - Math.exp(-LIFT_RATE * dt));
     this.clampDistance();
     const before = this.distance;
     this.distance += (this.targetDistance - this.distance) * (1 - Math.exp(-ZOOM_RATE * dt));
@@ -216,14 +246,23 @@ export class GlobeCameraController {
     return this.camera.position.length() - this.R;
   }
 
+  /** Camera height above the ground under it (world units). */
+  get heightAboveGround(): number {
+    const p = this.camera.position;
+    return p.length() - this.R - Math.max(0, this.ground(this.groundTmp.copy(p).normalize()));
+  }
+
   // --- pose -------------------------------------------------------------------------------
 
   private minDistance(): number {
-    // |R up + d v| = R + MIN_HEIGHT with v . up = cos(tilt): the camera stays above MIN_HEIGHT.
+    // |Rf up + d v| >= H with v . up = cos(tilt), Rf the focus radius: the camera stays
+    // MIN_CLEARANCE above the ground under it (where it was last frame) and the focus.
     const c = Math.cos(this.tilt);
-    const R = this.R;
-    const h = R + MIN_HEIGHT;
-    return -R * c + Math.sqrt(R * R * c * c + h * h - R * R);
+    const Rf = this.R + this.lift;
+    const under = Math.max(0, this.ground(this.groundTmp.copy(this.camera.position).normalize()));
+    const H = this.R + Math.max(this.lift, under) + MIN_CLEARANCE_CELLS * this.cell;
+    const d = -Rf * c + Math.sqrt(Math.max(0, Rf * Rf * c * c + H * H - Rf * Rf));
+    return Math.max(d, MIN_DISTANCE_CELLS * this.cell);
   }
 
   private clampDistance(): void {
@@ -240,7 +279,7 @@ export class GlobeCameraController {
     const s = Math.sin(this.tilt);
     this.camera.position
       .copy(up)
-      .multiplyScalar(this.R + this.distance * c)
+      .multiplyScalar(this.R + this.lift + this.distance * c)
       .addScaledVector(fwd, -this.distance * s);
     this.camera.quaternion
       .copy(this.frame)
@@ -251,7 +290,7 @@ export class GlobeCameraController {
   // --- picking ----------------------------------------------------------------------------
 
   /**
-   * The point on the sea-level sphere under a client position (written to `out`, a new vector
+   * The point on the focus sphere (sea level plus the focus height) under a client position (written to `out`, a new vector
    * by default), or null (miss or grazing).
    */
   private hitAt(clientX: number, clientY: number, out = new Vector3()): Vector3 | null {
@@ -264,13 +303,14 @@ export class GlobeCameraController {
     this.raycaster.setFromCamera(this.ndc, this.camera);
     const { origin, direction } = this.raycaster.ray;
     const b = origin.dot(direction);
-    const c = origin.lengthSq() - this.R * this.R;
+    const Rf = this.R + this.lift;
+    const c = origin.lengthSq() - Rf * Rf;
     const disc = b * b - c;
     if (disc < 0) return null;
     const t = -b - Math.sqrt(disc);
     if (t < 0) return null;
     const hit = out.copy(origin).addScaledVector(direction, t);
-    if (-hit.dot(direction) / this.R < GRAZING_COS) return null;
+    if (-hit.dot(direction) / Rf < GRAZING_COS) return null;
     return hit;
   }
 
@@ -327,7 +367,7 @@ export class GlobeCameraController {
     const move = right.multiplyScalar(-dx).addScaledVector(fwd, dy);
     const px = move.length();
     const axis = this.tmpV.crossVectors(up, move).normalize();
-    const angle = Math.min((px * worldPerPx) / this.R, MAX_PAN_STEP);
+    const angle = Math.min((px * worldPerPx) / (this.R + this.lift), MAX_PAN_STEP);
     this.frame.premultiply(this.tmpQ.setFromAxisAngle(axis, angle)).normalize();
     this.applyPose();
     return angle;

@@ -34,6 +34,11 @@ const NOISE_GLSL = /* glsl */ `
   uniform float uSetNormal[${SET_COUNT}];
   uniform vec3 uSetTint[${SET_COUNT}];
   uniform float uLayerExposure[${LAYER_COUNT}];
+  uniform float uDetail;
+  uniform float uTexScale;
+  uniform float uRelief;
+  uniform float uUnit;
+  uniform float uLatitude;
 
   ${valueNoiseGlsl('ff')}
   float ffFbm(vec3 p) {
@@ -86,8 +91,8 @@ const NOISE_GLSL = /* glsl */ `
   // One texture set: two neighboring variants cross-fade in large low-frequency patches.
   void ffSampleSet(int s, vec3 n, vec3 w, out vec3 col, out vec3 nrm) {
     float count = uSetCount[s];
-    vec3 p = vObjPos * uSetScale[s];
-    float t = clamp((ffFbm(vObjPos * 0.22 + float(s) * 5.3) - 0.28) / 0.44, 0.0, 0.999) * count;
+    vec3 p = vObjPos * uSetScale[s] * uTexScale;
+    float t = clamp((ffFbm(vObjPos * uDetail * 0.22 + float(s) * 5.3) - 0.28) / 0.44, 0.0, 0.999) * count;
     float l0 = floor(t);
     float f = l0 < count - 1.0 ? smoothstep(0.38, 0.62, fract(t)) : 0.0;
     float layer = uSetBase[s] + l0;
@@ -104,12 +109,39 @@ const NOISE_GLSL = /* glsl */ `
   }
 `;
 
-/** `radius`: the globe's sea-level radius (PlanetSurface.radius). */
+export interface TerrainMaterialOptions {
+  /**
+   * Flat ground (the battlefield) instead of the globe: up is +y, height above sea level is the
+   * object y, and the snow line uses this fixed |latitude| (0 equator .. 1 pole).
+   */
+  flat?: { latitude: number };
+  /** Multiplies the frequency of the shader's detail noise (default 1). */
+  detail?: number;
+  /** Multiplies the texture repeat frequency (default 1). */
+  textureScale?: number;
+  /** Multiplies the micro relief strength (default 1). */
+  relief?: number;
+  /** World height of elevation 1 (rock and snow lines; default LAND_SCALE). */
+  landScale?: number;
+  /**
+   * World units per unit the detail, texture and relief settings were tuned in (default 1):
+   * noise and texture frequencies are divided by it, relief and height thresholds multiplied,
+   * so a ground built at a bigger scale looks the same.
+   */
+  unit?: number;
+}
+
+/**
+ * `radius`: the globe's sea-level radius (PlanetSurface.radius). The battlefield passes
+ * `opts.flat` and its own detail scales; the globe uses the defaults.
+ */
 export function createTerrainMaterial(
   textures: GroundTextures,
   radius: number,
+  opts: TerrainMaterialOptions = {},
 ): MeshStandardMaterial {
   const mat = new MeshStandardMaterial({ vertexColors: true, roughness: 0.93, metalness: 0 });
+  if (opts.flat) mat.defines = { FF_FLAT: '' };
   const pad = (xs: number[]) => [...xs, ...Array<number>(SET_COUNT - xs.length).fill(0)];
   let base = 0;
   const bases = TEXTURE_SETS.map((set) => (base += set.variants.length) - set.variants.length);
@@ -117,7 +149,7 @@ export function createTerrainMaterial(
   while (tints.length < SET_COUNT) tints.push(new Color(1, 1, 1));
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uRadius = { value: radius };
-    shader.uniforms.uLandScale = { value: LAND_SCALE };
+    shader.uniforms.uLandScale = { value: opts.landScale ?? LAND_SCALE };
     shader.uniforms.uGroundColor = { value: textures.color };
     shader.uniforms.uGroundNormal = { value: textures.normal };
     shader.uniforms.uSetBase = { value: pad(bases) };
@@ -126,6 +158,12 @@ export function createTerrainMaterial(
     shader.uniforms.uSetNormal = { value: pad(TEXTURE_SETS.map((set) => set.normalScale)) };
     shader.uniforms.uSetTint = { value: tints };
     shader.uniforms.uLayerExposure = { value: TEXTURE_LAYERS.map((l) => l.exposure) };
+    const unit = opts.unit ?? 1;
+    shader.uniforms.uDetail = { value: (opts.detail ?? 1) / unit };
+    shader.uniforms.uTexScale = { value: (opts.textureScale ?? 1) / unit };
+    shader.uniforms.uRelief = { value: (opts.relief ?? 1) * unit };
+    shader.uniforms.uUnit = { value: unit };
+    shader.uniforms.uLatitude = { value: opts.flat?.latitude ?? 0 };
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
@@ -159,18 +197,25 @@ export function createTerrainMaterial(
       .replace(
         '#include <color_fragment>',
         /* glsl */ `#include <color_fragment>
+        #ifdef FF_FLAT
+        vec3 ffDir = vec3(0.0, 1.0, 0.0);
+        float ffH = vObjPos.y;
+        float ffLat = uLatitude;
+        #else
         float ffR = length(vObjPos);
         vec3 ffDir = vObjPos / ffR;
         float ffH = ffR - uRadius;
-        float ffRel = ffH / uLandScale;
         float ffLat = abs(ffDir.y);
+        #endif
+        vec3 ffQ = vObjPos * uDetail;
+        float ffRel = ffH / uLandScale;
         float ffSlope = 1.0 - dot(normalize(vObjNormal), ffDir);
         vec3 ffCol = diffuseColor.rgb;
         vec3 ffObjN = normalize(vObjNormal);
         // The sea floor below this keeps its vertex color: no textures or noise there.
-        if (ffH > -0.05) {
-          float ffN1 = ffFbm(vObjPos * 1.3);
-          float ffN2 = ffFbm(vObjPos * 6.0);
+        if (ffH > -0.05 * uUnit) {
+          float ffN1 = ffFbm(ffQ * 1.3);
+          float ffN2 = ffFbm(ffQ * 6.0);
           float ffW[${SET_COUNT}] = float[${SET_COUNT}](
             vSplatA.x, vSplatA.y, vSplatA.z, vSplatA.w, vSplatB.x, vSplatB.y, vSplatB.z, vSplatB.w);
           float ffLand = step(0.0, ffH);
@@ -193,7 +238,7 @@ export function createTerrainMaterial(
             if (i == ${SNOW_SET}) w += snowMask;
             // Most pixels see one or two sets: skip the noise for the rest (their weight is 0).
             if (w > 0.0) {
-              vec3 q = vObjPos + float(i) * 11.3;
+              vec3 q = ffQ + float(i) * 11.3;
               w *= 0.35 + 0.9 * ffFbm(q * 0.9) + 0.25 * ffNoise(q * 4.0);
               w = w * w;
             }
@@ -214,7 +259,7 @@ export function createTerrainMaterial(
               albedo += w * c;
               bend += w * uSetNormal[i] * (n - ffObjN);
             }
-            float texMix = smoothstep(-0.05, 0.01, ffH);
+            float texMix = smoothstep(-0.05 * uUnit, 0.01 * uUnit, ffH);
             // Large-scale brightness variation hides texture repeats from orbit.
             albedo *= 0.85 + 0.3 * ffN1;
             // Damp riverbanks: a narrow, slightly darker and greener band.
@@ -238,8 +283,8 @@ export function createTerrainMaterial(
         {
           // Micro relief: rugged on high ground, gentle on lowlands, none under the sea.
           float relief = ffH > 0.0
-            ? mix(0.006, 0.3, smoothstep(0.18, 0.6, ffRel)) * ffRidged(vObjPos * 3.2)
-              + 0.012 * ffFbm(vObjPos * 9.0)
+            ? uRelief * (mix(0.006, 0.3, smoothstep(0.18, 0.6, ffRel)) * ffRidged(ffQ * 3.2)
+              + 0.012 * ffFbm(ffQ * 9.0))
             : 0.0;
           vec2 dHdxy = vec2(dFdx(relief), dFdy(relief));
           normal = ffPerturb(-vViewPosition, normal, dHdxy);

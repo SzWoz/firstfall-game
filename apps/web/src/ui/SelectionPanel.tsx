@@ -10,7 +10,11 @@ import {
   getMap,
   playerUnitCap,
   playerUnitCount,
+  nestFauna,
+  nestLevel,
+  unitsAt,
 } from '@firstfall/sim/queries';
+import { nestLevelDef } from '@firstfall/sim/data/fauna';
 import {
   districtStatBonus,
   districtYield,
@@ -123,32 +127,55 @@ export function SelectionPanel() {
   const selection = useGameStore((s) => s.selection);
   const dispatch = useGameStore((s) => s.dispatch);
   const openDistrict = useGameStore((s) => s.openDistrict);
+  const toggleArmyUnit = useGameStore((s) => s.toggleArmyUnit);
   if (!game || !planetId || !selection) return null;
   const map = getMap(game, planetId);
   if (!map) return null;
 
-  if (selection.kind === 'unit') {
-    const u = game.units[selection.unitId];
-    if (!u) return null;
-    const def = UNITS[u.type];
-    const tile = map.tiles[u.pos];
+  if (selection.kind === 'army') {
+    const army = unitsAt(game, planetId, selection.at);
+    const lead = army[0];
+    if (!lead) return null;
+    const tile = map.tiles[selection.at];
+    const own = lead.owner === 'player';
+    const picked = new Set(selection.unitIds);
+    const terrainDef = tile ? TERRAIN[tile.terrain].defenseBonus : 0;
     return (
       <div className="selection-panel">
-        <div className="panel-title">{def.name}</div>
-        <div>{u.owner === 'player' ? 'Your unit' : 'Hostile fauna'}</div>
-        <div>
-          HP {u.hp}/{def.maxHp} · ATK {def.attack} · DEF {def.defense}
-          {tile && TERRAIN[tile.terrain].defenseBonus
-            ? ` (+${TERRAIN[tile.terrain].defenseBonus} terrain)`
-            : ''}
+        <div className="panel-title">
+          {own ? 'Your army' : 'Hostile fauna'} ({army.length}/{BALANCE.armySize})
         </div>
-        {u.owner === 'player' && (
-          <>
-            <div>
-              Moves {u.movesLeft}/{def.moves} · {u.hasAttacked ? 'attack used' : 'can attack'}
-            </div>
-            <div className="hint">Click a blue tile to move, a red tile to attack.</div>
-          </>
+        {terrainDef > 0 && <div className="hint">+{terrainDef} defense from terrain</div>}
+        <div className="army-list">
+          {army.map((u) => {
+            const def = UNITS[u.type];
+            return (
+              <button
+                key={u.id}
+                className={`army-unit ${picked.has(u.id) ? 'selected' : ''}`}
+                disabled={!own}
+                title={own ? 'Pick which units act; the others stay behind.' : undefined}
+                onClick={() => toggleArmyUnit(u.id)}
+              >
+                <b>{def.name}</b> HP {u.hp}/{def.maxHp} · ATK {def.attack} · DEF {def.defense}
+                {own && (
+                  <span className="hint">
+                    {' '}
+                    · moves {u.movesLeft}/{def.moves}
+                    {u.hasAttacked ? ' · attack used' : ''}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+        {own && (
+          <div className="hint">
+            {picked.size < army.length
+              ? `${picked.size} of ${army.length} selected: moving them splits the army. `
+              : ''}
+            Click a blue tile to move (onto your army to merge), a red tile to attack.
+          </div>
         )}
       </div>
     );
@@ -180,7 +207,12 @@ export function SelectionPanel() {
       )}
       {tile.nest && (
         <div>
-          Nest integrity {tile.nest.hp}/{BALANCE.nestMaxHp}
+          Level {nestLevel(tile.nest)} nest · integrity {tile.nest.hp}/{BALANCE.nestMaxHp}
+          <div className="hint">
+            {nestFauna(game, planetId, tile.cell).length}/
+            {nestLevelDef(nestLevel(tile.nest)).capacity} creatures out
+            {tile.nest.respawnIn !== undefined ? ` · next in ${tile.nest.respawnIn} turns` : ''}
+          </div>
         </div>
       )}
       {canTrain && (

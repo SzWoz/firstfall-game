@@ -1,7 +1,7 @@
 import { useEffect, useMemo } from 'react';
 import type { CellId } from '@firstfall/sim/grid';
 import { buildCellsGeometry } from './geometry';
-import type { PlanetSurface } from './surface';
+import { WORLD_SCALE, type PlanetSurface } from './surface';
 
 interface Props {
   surface: PlanetSurface;
@@ -18,7 +18,7 @@ interface Props {
 export function CellOverlay({ surface, cells, color, opacity = 0.45, ring, order = 0 }: Props) {
   const key = cells.join(',');
   const geometry = useMemo(
-    () => buildCellsGeometry(surface, cells, { ring, lift: 0.07 + order * 0.005 }),
+    () => buildCellsGeometry(surface, cells, { ring, lift: (0.07 + order * 0.005) * WORLD_SCALE }),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `key` captures the cell list
     [surface, key, ring, order],
   );

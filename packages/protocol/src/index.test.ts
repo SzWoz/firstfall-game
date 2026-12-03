@@ -15,8 +15,34 @@ describe('protocol', () => {
     const actions: GameAction[] = [
       { type: 'buildDistrict', planetId: s.startPlanetId, at, district: 'barracks' },
       { type: 'trainUnit', cityId: city.id, unit: 'marine' },
-      { type: 'moveUnit', unitId: 'unit-1', to: at },
-      { type: 'attack', unitId: 'unit-1', target: at },
+      { type: 'moveUnits', unitIds: ['unit-1'], to: at },
+      { type: 'attack', unitIds: ['unit-1'], target: at },
+      {
+        type: 'battleOrders',
+        battleId: 'battle-1',
+        orders: [
+          {
+            unitId: 'unit-1',
+            stance: 'overwatch',
+            steps: [
+              { kind: 'move', path: [10, 11] },
+              { kind: 'shoot', target: 'unit-2' },
+            ],
+          },
+          { unitId: 'unit-2', stance: 'hold', steps: [{ kind: 'melee', target: 'nest-4' }] },
+        ],
+      },
+      {
+        type: 'battleOrders',
+        battleId: 'battle-1',
+        orders: [],
+        abilities: [
+          { ability: 'suppressingFire', source: 'turret-12-1', target: 40 },
+          { ability: 'sealGates', source: 'wall-12-0' },
+        ],
+      },
+      { type: 'battleAutoResolve', battleId: 'battle-1' },
+      { type: 'battleRetreat', battleId: 'battle-1' },
       { type: 'endTurn' },
     ];
     for (const a of actions) {
@@ -31,11 +57,45 @@ describe('protocol', () => {
     const bad = [
       { type: 'nuke' },
       { type: 'buildDistrict', planetId: 'p', at: 0, district: 'casino' },
-      { type: 'moveUnit', unitId: 'u', to: 0.5 },
-      { type: 'moveUnit', unitId: 'u', to: -1 },
-      { type: 'moveUnit', unitId: 'u', to: { q: 0, r: 0 } },
+      { type: 'moveUnits', unitIds: ['u'], to: 0.5 },
+      { type: 'moveUnits', unitIds: ['u'], to: -1 },
+      { type: 'moveUnits', unitIds: ['u'], to: { q: 0, r: 0 } },
       { type: 'trainUnit', cityId: 'c', unit: 'dragon' },
-      { type: 'attack', unitId: '', target: 0 },
+      { type: 'attack', unitIds: [''], target: 0 },
+      {
+        type: 'battleOrders',
+        battleId: 'b',
+        orders: [{ unitId: 'u', stance: 'charge', steps: [] }],
+      },
+      {
+        type: 'battleOrders',
+        battleId: 'b',
+        orders: [{ unitId: 'u', stance: 'hold', steps: [{ kind: 'move', path: [] }] }],
+      },
+      {
+        type: 'battleOrders',
+        battleId: 'b',
+        orders: [
+          { unitId: 'u', stance: 'hold', steps: [] },
+          { unitId: 'u', stance: 'hold', steps: [] },
+        ],
+      },
+      {
+        type: 'battleOrders',
+        battleId: 'b',
+        orders: [],
+        abilities: [{ ability: 'airStrike', source: 't' }],
+      },
+      {
+        type: 'battleOrders',
+        battleId: 'b',
+        orders: [],
+        abilities: [
+          { ability: 'spotting', source: 't', target: 1 },
+          { ability: 'spotting', source: 't', target: 2 },
+        ],
+      },
+      { type: 'battleAutoResolve' },
     ];
     for (const b of bad) expect(GameActionSchema.safeParse(b).success).toBe(false);
   });

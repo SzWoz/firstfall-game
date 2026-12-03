@@ -16,7 +16,7 @@ import { RESOURCE_IDS } from '@firstfall/sim/data/resources';
 import { buildDistrictError } from '@firstfall/sim/commands';
 import { cellCenter, getGrid, type CellId } from '@firstfall/sim/grid';
 import { reachableTiles } from '@firstfall/sim/movement';
-import { getTerritory, neighborsOf, unitAt, unitsOnPlanet } from '@firstfall/sim/queries';
+import { getTerritory, neighborsOf, unitsAt, unitsOnPlanet } from '@firstfall/sim/queries';
 import { districtYield } from '@firstfall/sim/tileStats';
 import type { DistrictId, PlanetMap, Resources } from '@firstfall/sim/types';
 import { useGameStore } from '../store/gameStore';
@@ -30,6 +30,7 @@ import {
   BASE_PLANET_RADIUS,
   createSurface,
   planetRadius,
+  WORLD_SCALE,
   type PlanetSurface,
 } from './planet/surface';
 import { Features } from './Features';
@@ -38,7 +39,11 @@ import { modelWarmupMaterials } from './models/kit';
 import { ShaderWarmup } from './ShaderWarmup';
 import { Structures } from './Structures';
 import { TextSprite } from './TextSprite';
+import { battleLabel } from '../store/battle';
+import { CLICK_DRAG_TOLERANCE } from './input';
+import { isEngaged } from '@firstfall/sim/battle/engage';
 import { UnitMesh } from './UnitMesh';
+import { DyingUnits } from './units/DyingUnits';
 
 /** Model materials, warmed up with the planet view's lights. */
 const MODEL_WARMUP = modelWarmupMaterials();
@@ -148,6 +153,10 @@ function HoverRing({
 /** Camera-to-focus distance in the district view, in cell spacings (the hex fills the view). */
 const DISTRICT_ZOOM = 2.6;
 
+/** Bounds of the planet camera's near plane (world units). */
+const NEAR_MIN = 0.01 * WORLD_SCALE;
+const NEAR_MAX = 0.5 * WORLD_SCALE;
+
 const SUN_OFFSET = new Vector3(-70, 45, 15).divideScalar(BASE_PLANET_RADIUS);
 
 /**
@@ -155,11 +164,16 @@ const SUN_OFFSET = new Vector3(-70, 45, 15).divideScalar(BASE_PLANET_RADIUS);
  * the cursor, right drag turns and tilts around the focus, the wheel zooms. Starts centered on
  * the focus cell (the city), north up.
  */
-function CameraRig({ focus, cellSpacing }: { focus: CellId | undefined; cellSpacing: number }) {
+function CameraRig({ focus, surface }: { focus: CellId | undefined; surface: PlanetSurface }) {
+  const cellSpacing = surface.cellSpacing;
   const camera = useThree((s) => s.camera) as PerspectiveCamera;
   const dom = useThree((s) => s.gl.domElement);
   const controller = useMemo(() => new GlobeCameraController(camera, dom), [camera, dom]);
   useEffect(() => controller.attach(), [controller]);
+  useEffect(
+    () => controller.setGround((d) => surface.topRadius(d.x, d.y, d.z) - surface.radius),
+    [controller, surface],
+  );
   const sun = useRef<DirectionalLight>(null);
   const map = useGameStore(
     (s) => s.game?.system.planets.find((p) => p.id === s.activePlanetId)?.map,
@@ -170,8 +184,8 @@ function CameraRig({ focus, cellSpacing }: { focus: CellId | undefined; cellSpac
   useEffect(() => {
     if (frequency === undefined) return;
     const [x, y, z] = focus !== undefined ? cellCenter(getGrid(frequency), focus) : [0, 0, 1];
-    controller.reset(new Vector3(x, y, z), R);
-  }, [controller, focus, frequency, R]);
+    controller.reset(new Vector3(x, y, z), R, cellSpacing);
+  }, [controller, focus, frequency, R, cellSpacing]);
 
   // Opening a district flies in close to its hex; leaving it zooms back out to where we were.
   const districtAt = useGameStore((s) => s.districtView?.at);
@@ -192,6 +206,14 @@ function CameraRig({ focus, cellSpacing }: { focus: CellId | undefined; cellSpac
 
   useFrame(({ camera }, dt) => {
     controller.update(dt);
+    // Near plane by the height above the ground: close-ups of squads don't clip, and depth
+    // precision stays good from orbit.
+    const pc = camera as PerspectiveCamera;
+    const near = Math.min(NEAR_MAX, Math.max(NEAR_MIN, 0.12 * controller.heightAboveGround));
+    if (Math.abs(pc.near - near) > 0.05 * near) {
+      pc.near = near;
+      pc.updateProjectionMatrix();
+    }
     // The sun follows the camera from above-left so the visible side is always lit.
     const s = sun.current;
     if (s)
@@ -212,6 +234,7 @@ export function PlanetView() {
   const buildMode = useGameStore((s) => s.buildMode);
   const districtView = useGameStore((s) => s.districtView);
   const clickTile = useGameStore((s) => s.clickTile);
+  const openBattle = useGameStore((s) => s.openBattle);
   // Hover lives in HoverRing, so moving the pointer re-renders only that ring.
   const hoverSink = useRef<(cell: CellId | null) => void>(() => {});
   const onCellHover = useCallback((cell: CellId | null) => hoverSink.current(cell), []);
@@ -234,22 +257,29 @@ export function PlanetView() {
   );
   const focusCity = planetCities[0];
 
-  const selectedUnit = selection?.kind === 'unit' ? game?.units[selection.unitId] : undefined;
+  const selectedGroup = useMemo(
+    () =>
+      selection?.kind === 'army' && game
+        ? selection.unitIds.map((id) => game.units[id]).filter((u) => u !== undefined)
+        : [],
+    [game, selection],
+  );
+  const selectedIds = useMemo(() => new Set(selectedGroup.map((u) => u.id)), [selectedGroup]);
+  const lead = selectedGroup[0];
 
   const moveTargets = useMemo(() => {
-    if (!game || !selectedUnit || selectedUnit.owner !== 'player') return [];
-    return [...reachableTiles(game, selectedUnit).keys()];
-  }, [game, selectedUnit]);
+    if (!game || !lead || lead.owner !== 'player') return [];
+    return [...reachableTiles(game, selectedGroup).keys()];
+  }, [game, lead, selectedGroup]);
 
   const attackTargets = useMemo(() => {
-    if (!game || !map || !selectedUnit || selectedUnit.owner !== 'player') return [];
-    if (selectedUnit.hasAttacked) return [];
-    return neighborsOf(map, selectedUnit.pos).filter((n) => {
+    if (!game || !map || !lead || lead.owner !== 'player') return [];
+    if (selectedGroup.some((u) => u.hasAttacked)) return [];
+    return neighborsOf(map, lead.pos).filter((n) => {
       if (map.tiles[n]?.nest) return true;
-      const occupant = unitAt(game, selectedUnit.planetId, n);
-      return occupant !== undefined && occupant.owner !== selectedUnit.owner;
+      return unitsAt(game, lead.planetId, n).some((u) => u.owner !== lead.owner);
     });
-  }, [game, map, selectedUnit]);
+  }, [game, map, lead, selectedGroup]);
 
   const buildTargets = useMemo(() => {
     if (!game || !planetId || !buildMode || !map) return [];
@@ -273,12 +303,26 @@ export function PlanetView() {
     <>
       <AdaptiveResolution />
       <ShaderWarmup view="planet" extra={MODEL_WARMUP} />
-      <DefaultCamera makeDefault position={[0, 0, 42]} fov={45} near={0.1} far={2000} />
+      <DefaultCamera
+        makeDefault
+        position={[0, 0, 42 * WORLD_SCALE]}
+        fov={45}
+        near={0.1 * WORLD_SCALE}
+        far={1000 * WORLD_SCALE}
+      />
       <color attach="background" args={['#02040a']} />
-      <Stars radius={400} depth={80} count={6000} factor={6} saturation={0.2} fade speed={0.3} />
+      <Stars
+        radius={400 * WORLD_SCALE}
+        depth={80 * WORLD_SCALE}
+        count={6000}
+        factor={6 * WORLD_SCALE}
+        saturation={0.2}
+        fade
+        speed={0.3}
+      />
       <ambientLight intensity={0.08} />
       <hemisphereLight args={['#bcd4ff', '#2a2118', 0.25]} />
-      <CameraRig focus={focusCity?.pos} cellSpacing={surface.cellSpacing} />
+      <CameraRig focus={focusCity?.pos} surface={surface} />
 
       <Suspense fallback={null}>
         <Globe surface={surface} onCellClick={clickTile} onCellHover={onCellHover} />
@@ -314,10 +358,10 @@ export function PlanetView() {
           order={3}
         />
       )}
-      {selectedUnit && (
+      {lead && (
         <CellOverlay
           surface={surface}
-          cells={[selectedUnit.pos]}
+          cells={[lead.pos]}
           color="#facc15"
           opacity={0.95}
           ring
@@ -332,20 +376,73 @@ export function PlanetView() {
         buildTargets={buildTargetSet}
       />
 
-      {unitsOnPlanet(game, planetId).map((u) => (
-        <UnitMesh
-          key={u.id}
-          unit={u}
-          anchor={cellAnchor(surface, u.pos)}
-          scale={scale}
-          baseY={structureHeight(
-            map.tiles[u.pos],
-            game.cities.some((c) => c.pos === u.pos),
-          )}
-          selected={selectedUnit?.id === u.id}
-          onClick={() => clickTile(u.pos)}
-        />
-      ))}
+      {(game.battles ?? [])
+        .filter((b) => b.planetId === planetId)
+        .map((b) => {
+          const anchor = cellAnchor(surface, b.at);
+          return (
+            <group
+              key={b.id}
+              position={anchor.position}
+              quaternion={anchor.quaternion}
+              scale={scale}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (e.delta <= CLICK_DRAG_TOLERANCE) openBattle(b.id);
+              }}
+            >
+              {/* Invisible hit target: the ring and bars alone are too thin to click, and a
+                  click through the ring's hole would select the army underneath. */}
+              <mesh position={[0, 1.75, 0]}>
+                <sphereGeometry args={[0.55, 12, 8]} />
+                <meshBasicMaterial visible={false} />
+              </mesh>
+              <mesh position={[0, 1.5, 0]} rotation={[Math.PI / 2, 0, 0]}>
+                <torusGeometry args={[0.35, 0.07, 8, 24]} />
+                <meshBasicMaterial color="#f87171" toneMapped={false} />
+              </mesh>
+              {[-1, 1].map((sgn) => (
+                <mesh key={sgn} position={[0, 1.5, 0]} rotation={[0, 0, (sgn * Math.PI) / 4]}>
+                  <boxGeometry args={[0.07, 0.7, 0.07]} />
+                  <meshBasicMaterial color="#fde68a" toneMapped={false} />
+                </mesh>
+              ))}
+              <TextSprite
+                text={battleLabel(b)}
+                color="#fecaca"
+                height={0.32}
+                position={[0, 2.05, 0]}
+                bold
+              />
+            </group>
+          );
+        })}
+      {unitsOnPlanet(game, planetId).map((u) => {
+        // An army stands in a small ring on its tile, one figure per unit.
+        const army = unitsAt(game, planetId, u.pos);
+        const i = army.findIndex((a) => a.id === u.id);
+        const n = army.length;
+        const angle = (i / n) * Math.PI * 2;
+        const r = n > 1 ? 0.32 : 0;
+        return (
+          <UnitMesh
+            key={u.id}
+            unit={u}
+            anchor={cellAnchor(surface, u.pos)}
+            scale={scale}
+            baseY={structureHeight(
+              map.tiles[u.pos],
+              game.cities.some((c) => c.pos === u.pos),
+            )}
+            offset={[Math.cos(angle) * r, Math.sin(angle) * r]}
+            size={n > 1 ? 0.62 : 1}
+            selected={selectedIds.has(u.id)}
+            engaged={isEngaged(game, u.id)}
+            onClick={() => clickTile(u.pos)}
+          />
+        );
+      })}
+      <DyingUnits planetId={planetId} />
     </>
   );
 }

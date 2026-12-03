@@ -22,6 +22,7 @@
  */
 import { Color, Matrix3, MeshStandardMaterial, Vector3, Vector4, type IUniform } from 'three';
 import { valueNoiseGlsl } from './noiseGlsl';
+import { WORLD_SCALE } from './surface';
 
 /** Uniforms shared by a water material's shader; animate `uTime` (seconds) every frame. */
 export interface WaterUniforms {
@@ -37,7 +38,8 @@ export function setWaterTime(material: WaterMaterial, seconds: number): void {
   material.userData.uniforms.uTime.value = seconds;
 }
 
-// Tuning knobs (initial uniform values). World units: planet radius 20, sea floor down to -0.7.
+// Tuning knobs (initial uniform values). Tuned units (world units / WORLD_SCALE): planet radius
+// 20, sea floor down to -0.7. The shaders convert world positions and depths to tuned units.
 const OCEAN = {
   /** Longest wavelength, world units; the others shrink by WAVE_SHRINK each. */
   waveLength: 3.4,
@@ -69,11 +71,13 @@ const WAVE_COUNT = 10;
  * The waves move the water's vertices only within this distance of the camera (world units):
  * farther out the movement is below a pixel. Fades out over the last third.
  */
-export const OCEAN_WAVE_RANGE = 45;
+export const OCEAN_WAVE_RANGE = 45 * WORLD_SCALE;
 const WAVE_SHRINK = 0.72;
 
 const WATER_COMMON_GLSL = /* glsl */ `
   uniform float uTime;
+  // World units per tuned unit (WORLD_SCALE).
+  const float wwUnit = ${WORLD_SCALE.toFixed(4)};
   ${valueNoiseGlsl('ww')}
   float wwFbm(vec3 p) {
     float s = 0.0;
@@ -281,14 +285,14 @@ export function createOceanMaterial(): WaterMaterial {
           // move the surface are below a pixel (most of the globe from orbit skips the work).
           vec3 wp = (modelMatrix * vec4(position, 1.0)).xyz;
           float dist = distance(wp, cameraPosition);
-          float keep = smoothstep(0.02, 0.15, seaDepth)
+          float keep = smoothstep(0.02, 0.15, seaDepth / wwUnit)
             * (1.0 - smoothstep(${OCEAN_WAVE_RANGE * 0.65}, ${OCEAN_WAVE_RANGE.toFixed(1)}, dist));
           if (keep > 0.0) {
             vec3 g;
             float lod;
             float crest;
-            float hv = wwWaves(position, 0.004 * dist, g, lod, crest);
-            transformed += normalize(position) * (hv * uDisplace * keep);
+            float hv = wwWaves(position / wwUnit, 0.004 * dist / wwUnit, g, lod, crest);
+            transformed += normalize(position) * (hv * uDisplace * keep * wwUnit);
           }
         }`,
       );
@@ -322,8 +326,10 @@ export function createOceanMaterial(): WaterMaterial {
         mat3 wObjToView = mat3(vObjToView0, vObjToView1, vObjToView2);
         vec3 wUp = normalize(vObjPos);
         vec3 wUpView = normalize(wObjToView * wUp);
-        float wFoot = length(fwidth(vObjPos));
-        float wDepth = max(vSeaDepth, 0.0);
+        // Position and depth in tuned units.
+        vec3 wP = vObjPos / wwUnit;
+        float wFoot = length(fwidth(wP));
+        float wDepth = max(vSeaDepth / wwUnit, 0.0);
         float wWindy = wwWind(wUp);
 
         // Wave normal from the tangential part of the summed gradient. Waves calm down in the
@@ -331,7 +337,7 @@ export function createOceanMaterial(): WaterMaterial {
         vec3 wGrad;
         float wLod;
         float wCrest;
-        float wH = wwWaves(vObjPos, wFoot, wGrad, wLod, wCrest);
+        float wH = wwWaves(wP, wFoot, wGrad, wLod, wCrest);
         float wCalm = wWindy * (0.35 + 0.65 * smoothstep(0.0, 0.05, wDepth));
         vec3 wGradT = wGrad - wUp * dot(wGrad, wUp);
         normal = normalize(wObjToView * normalize(wUp - wGradT * wCalm));
@@ -340,10 +346,10 @@ export function createOceanMaterial(): WaterMaterial {
         float wRipFade = 1.0 - smoothstep(0.015, 0.05, wFoot);
         float wRip = 0.0;
         if (wRipFade > 0.0) {
-          vec3 q = vObjPos * 9.0;
+          vec3 q = wP * 9.0;
           wRip = wwFbm(q + vec3(uTime * 0.55, 0.0, uTime * 0.32))
             + 0.6 * wwFbm(q * 2.3 - vec3(0.0, uTime * 0.7, uTime * 0.41));
-          wRip *= uRipple * wRipFade * wCalm;
+          wRip *= uRipple * wRipFade * wCalm * wwUnit;
           normal = wwPerturb(-vViewPosition, normal, vec2(dFdx(wRip), dFdy(wRip)));
         }
 
@@ -360,10 +366,10 @@ export function createOceanMaterial(): WaterMaterial {
         float wRel = wDepth / uFoamDepth;
         float wFoam = 0.0;
         if (wRel < 2.0 && vSeaDepth >= 0.0) {
-          float wFoamN = wwFbm(vObjPos * 2.6 + vec3(0.0, uTime * 0.05, uTime * 0.04));
+          float wFoamN = wwFbm(wP * 2.6 + vec3(0.0, uTime * 0.05, uTime * 0.04));
           float wFineMix = 1.0 - smoothstep(0.02, 0.08, wFoot);
           float wFoamFine = wFineMix > 0.0
-            ? mix(0.5, wwFbm(vObjPos * 11.0 - vec3(uTime * 0.12, 0.0, uTime * 0.08)), wFineMix)
+            ? mix(0.5, wwFbm(wP * 11.0 - vec3(uTime * 0.12, 0.0, uTime * 0.08)), wFineMix)
             : 0.5;
           float wShore = 1.0 - smoothstep(0.0, 0.7, wRel + 0.8 * (wFoamN - 0.5));
           float wSurf = smoothstep(0.75, 0.98, sin(wRel * 2.0 - uTime * 1.1 + wFoamN * 5.0))
@@ -466,15 +472,15 @@ export function createRiverWaterMaterial(): WaterMaterial {
   const uniforms: WaterUniforms = {
     uTime: { value: 0 },
     uViewportHeight: { value: 1000 },
-    uFlowSpeed: { value: RIVER.flowSpeed },
-    uFlowScale: { value: RIVER.scale },
-    uRipple: { value: RIVER.ripple },
+    uFlowSpeed: { value: RIVER.flowSpeed * WORLD_SCALE },
+    uFlowScale: { value: RIVER.scale / WORLD_SCALE },
+    uRipple: { value: RIVER.ripple * WORLD_SCALE * WORLD_SCALE },
     uRiverAlpha: { value: RIVER.alpha },
     uEdge: { value: RIVER.edge },
     uEdgeSoft: { value: RIVER.edgeSoft },
     uEdgeNoise: { value: RIVER.edgeNoise },
     uMinHalfPx: { value: RIVER.minHalfPx },
-    uBiasBase: { value: RIVER.biasBase },
+    uBiasBase: { value: RIVER.biasBase * WORLD_SCALE },
     uBiasPerDistance: { value: RIVER.biasPerDistance },
     uSky: { value: RIVER.sky },
     uGlint: { value: RIVER.glint },
@@ -580,7 +586,8 @@ export function createRiverWaterMaterial(): WaterMaterial {
         float wSide = abs(2.0 * wAcross - 1.0);
         vec3 wUpView = normalize(vRiverUp);
         // Ragged banks: world-space noise shifts the water's edge in and out.
-        float wEdgeN = wwFbm(vRiverObj * 6.0) - 0.5 + 0.6 * (wwNoise(vRiverObj * 23.0) - 0.5);
+        vec3 wObj = vRiverObj / wwUnit;
+        float wEdgeN = wwFbm(wObj * 6.0) - 0.5 + 0.6 * (wwNoise(wObj * 23.0) - 0.5);
         float wS = wSide + uEdgeNoise * wEdgeN;
         float wAa = max(uEdgeSoft, 1.2 * fwidth(wSide));
         float wBody = 1.0 - smoothstep(uEdge - wAa, uEdge + wAa, wS);

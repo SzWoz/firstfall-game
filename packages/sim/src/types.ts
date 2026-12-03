@@ -52,6 +52,12 @@ export type Owner = 'player' | 'fauna';
 
 export interface NestState {
   hp: number;
+  /** 1..NEST_LEVELS.length; missing = 1 (saves from before nest levels). */
+  level?: number;
+  /** Turn of the last level-up (or of map generation); missing = 0. */
+  leveledAt?: number;
+  /** Turns left until the next spawn; missing = no timer (the nest is full or not counted yet). */
+  respawnIn?: number;
 }
 
 export interface Tile {
@@ -192,4 +198,192 @@ export interface GameState {
   nextId: number;
   milestones: Milestones;
   log: LogEntry[];
+  /**
+   * Tactical battles in progress (sim/battle/), in id order. Missing or empty = none; the key is
+   * dropped when the last battle ends, so saves from before battles keep loading.
+   */
+  battles?: BattleState[];
+}
+
+// ---------------------------------------------------------------------------------------------
+// Tactical battles (sim/battle/, plan in docs/tactical-combat.md). All plain JSON.
+
+/** Index of a cell in `BattleField.cells` (dense axial box, see battle/hexgrid.ts). */
+export type BattleCellId = number;
+/** Something standing on a battle cell; impassable, see data/battlefield.ts (`OBSTACLES`). */
+export type BattleObstacleId =
+  | 'tree'
+  | 'boulder'
+  | 'rock'
+  | 'crystal'
+  | 'vent'
+  | 'mound'
+  /** A district building (one per built slot), around the patch center. */
+  | 'building'
+  /** A perimeter wall segment near the patch edge. */
+  | 'wall';
+/** What a unit does with AP it didn't spend and when things change mid-round. */
+export type BattleStance = 'overwatch' | 'hold' | 'advance' | 'retreat';
+
+export interface BattleCell {
+  /** Axial coordinates on the flat battle grid. */
+  q: number;
+  r: number;
+  /** Patch this cell belongs to: 0 = the defended map tile, 1.. = `BattleField.patches[i]`. */
+  patch: number;
+  /** Terrain of the map tile the patch comes from (for the look). */
+  terrain: TerrainId;
+  obstacle?: BattleObstacleId;
+  /** Impassable ground without cover (water). */
+  blocked?: true;
+  /** Costs 2 movement points to enter instead of 1 (swamp, river, snow drifts). */
+  slow?: true;
+  /** High ground: + aim against lower targets, + sight. */
+  high?: true;
+  /** Part of the river crossing the patch (for the look; it is also `slow`). */
+  river?: true;
+}
+
+export interface BattlePatch {
+  /** The map tile this patch is built from. */
+  mapCell: CellId;
+  /** Field cell at the middle of the patch. */
+  center: BattleCellId;
+}
+
+export interface BattleField {
+  /** Radius of one patch in battle cells. */
+  patchRadius: number;
+  /** Width of the dense axial box: cell id = (r + offset) * span + (q + offset). */
+  span: number;
+  offset: number;
+  /** Indexed by BattleCellId; null = outside the field. */
+  cells: (BattleCell | null)[];
+  /** patches[0] is the defended tile, then its map neighbors in ring order. */
+  patches: BattlePatch[];
+  /** Hex traits from district upgrades (data/battlefield.ts). Missing = none. */
+  traits?: BattleTrait[];
+}
+
+/** A side ability an upgrade gives its owner in battle (data/battlefield.ts `BATTLE_ABILITIES`). */
+export type BattleAbilityId = 'suppressingFire' | 'sealGates' | 'spotting' | 'supplyDrop';
+
+/**
+ * A hex trait: something a district upgrade puts on its patch for the district's owner.
+ * `turret`: an enemy of `owner` that moves into a cell of `patch` takes one automatic shot of
+ * strength `attack`, at most once per round per turret. `wall`: the wall ring's `gates`.
+ * `support`: nothing on the field by itself (boost upgrades). Any trait may give its owner a
+ * side `ability` (used with the round's orders, see `AbilityUse`).
+ */
+export interface BattleTrait {
+  /** `<kind>-<mapCell>-<upgrade slot>`; shown as the shooter / source in events. */
+  id: string;
+  kind: 'turret' | 'wall' | 'support';
+  upgrade: UpgradeId;
+  owner: Owner;
+  patch: number;
+  /** Where the trait is drawn and its abilities are aimed from (the patch center). */
+  cell: BattleCellId;
+  /** turret: strength of its reaction shot. */
+  attack?: number;
+  /** wall: the gate cells of the ring (open ground). */
+  gates?: BattleCellId[];
+  ability?: BattleAbilityId;
+}
+
+export interface BattleUnit {
+  /** The map unit's id (`GameState.units`). */
+  id: string;
+  owner: Owner;
+  type: UnitTypeId;
+  cell: BattleCellId;
+  hp: number;
+  /** Action points left this round (refilled at the start of every round). */
+  ap: number;
+  stance: BattleStance;
+}
+
+export interface BattleStructure {
+  id: string;
+  kind: 'nest';
+  owner: Owner;
+  cell: BattleCellId;
+  hp: number;
+  defense: number;
+}
+
+export interface ReinforcementEntry {
+  /** The map unit's id. */
+  unitId: string;
+  type: UnitTypeId;
+  hp: number;
+  /** Patch of the unit's map tile: it enters there. Refreshed from the map before each round. */
+  patch: number;
+}
+
+export interface BattleResult {
+  winner: Owner;
+  reason: 'annihilation' | 'retreat' | 'timeout';
+}
+
+export interface BattleState {
+  id: string;
+  planetId: string;
+  /** The defended map tile. */
+  at: CellId;
+  attacker: Owner;
+  defender: Owner;
+  /** Rounds played so far. */
+  round: number;
+  /** Rounds played in the current map turn (reset by endTurn). */
+  roundsThisTurn: number;
+  /** The battle's own RNG, seeded from the game RNG when it opened. */
+  rngState: RngState;
+  field: BattleField;
+  /** Units on the field, sorted by id. Dead units are removed. */
+  units: BattleUnit[];
+  structures: BattleStructure[];
+  /**
+   * Units waiting to enter, per side, in order of arrival. They are not engaged yet: their map
+   * units can still move away (then they leave the queue).
+   */
+  queues: Record<Owner, ReinforcementEntry[]>;
+  /**
+   * Side abilities on cooldown: trait id -> first round (`round` value) it can be used again.
+   * Missing = all ready.
+   */
+  cooldowns?: Record<string, number>;
+  /**
+   * A battle against a fauna army without a nest: its brood burrows in on the swarm's map tile
+   * `at` (its patch), at the level of its home nest `nest`, until `pool` spawns are used up.
+   * `spawned` lists the map units it spawned (they rejoin the army after the battle).
+   */
+  swarm?: { at: CellId; nest?: CellId; pool: number; spawned: string[] };
+  /** Set when the battle is over (the battle is then removed from `GameState.battles`). */
+  result?: BattleResult;
+}
+
+/** One step of a unit's orders for a round, executed in order. */
+export type BattleStep =
+  /** Walk along `path` (adjacent field cells, starting next to the unit). */
+  | { kind: 'move'; path: BattleCellId[] }
+  /** Ranged shot at an enemy unit or structure (by id). */
+  | { kind: 'shoot'; target: string }
+  /** Melee strike at an adjacent enemy unit or structure (by id). */
+  | { kind: 'melee'; target: string };
+
+export interface UnitOrder {
+  unitId: string;
+  stance: BattleStance;
+  steps: BattleStep[];
+}
+
+/**
+ * One use of a side ability with a round's orders: the trait giving it (`source`, a
+ * `BattleTrait.id` of the ordering side) and, for area abilities, the target cell.
+ */
+export interface AbilityUse {
+  ability: BattleAbilityId;
+  source: string;
+  target?: BattleCellId;
 }

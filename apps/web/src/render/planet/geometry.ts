@@ -7,7 +7,7 @@ import {
   type CellId,
   type Vec3,
 } from '@firstfall/sim/grid';
-import { SET_COUNT, type PlanetSurface } from './surface';
+import { SET_COUNT, WORLD_SCALE, type PlanetSurface } from './surface';
 
 /**
  * Ground height (relative to sea level) at every surface-mesh vertex, recorded by
@@ -101,7 +101,8 @@ export function buildOceanGeometry(surface: PlanetSurface): BufferGeometry {
   return geo;
 }
 
-const LIFT = 0.06;
+/** Lift of draped lines and overlays above the ground (world units). */
+const LIFT = 0.06 * WORLD_SCALE;
 
 function drape(surface: PlanetSurface, d: Vec3, lift = LIFT): Vector3 {
   const v = new Vector3(d[0], d[1], d[2]).normalize();
@@ -150,7 +151,7 @@ export function buildCellsGeometry(
 ): BufferGeometry {
   const { grid } = surface;
   const inset = opts.inset ?? 0.94;
-  const lift = opts.lift ?? LIFT + 0.01;
+  const lift = opts.lift ?? LIFT + 0.01 * WORLD_SCALE;
   const pos: number[] = [];
   const tri = (a: Vector3, b: Vector3, c: Vector3) =>
     pos.push(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z);
@@ -229,11 +230,11 @@ const RIBBON = {
   /** Vertices across the ribbon (minus one). */
   across: 4,
   /** The ribbon narrows to a point over this length at the source. */
-  taper: 0.7,
+  taper: 0.7 * WORLD_SCALE,
   /** Lift above the ground where the ribbon drapes over the banks. */
-  lift: 0.004,
+  lift: 0.004 * WORLD_SCALE,
   /** Once a river is out at sea, its ribbon fades out over this length (under the ocean). */
-  seaFade: 0.5,
+  seaFade: 0.5 * WORLD_SCALE,
 };
 
 /**
@@ -293,7 +294,7 @@ export function buildRiverGeometry(surface: PlanetSurface): BufferGeometry {
       const rh = e * RIBBON.overhang * Math.min(1, a / RIBBON.taper) ** 0.6;
       // Fade-outs: into the parent, and under the sea once the ground drops below sea level.
       const sc = surface.sample(p.x, p.y, p.z, hint, false);
-      if (seaFrom === Infinity && sc.height < -0.005) seaFrom = a;
+      if (seaFrom === Infinity && sc.height < -0.005 * WORLD_SCALE) seaFrom = a;
       const joinFade =
         course.joinHalf === null ? 0 : (a - fadeStart) / Math.max(1e-6, end - fadeStart);
       const f = Math.min(1, Math.max(0, joinFade, (a - seaFrom) / RIBBON.seaFade));

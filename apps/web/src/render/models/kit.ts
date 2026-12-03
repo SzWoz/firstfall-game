@@ -13,6 +13,7 @@ import {
   BufferAttribute,
   BufferGeometry,
   CapsuleGeometry,
+  CatmullRomCurve3,
   CircleGeometry,
   Color,
   ConeGeometry,
@@ -20,6 +21,7 @@ import {
   DodecahedronGeometry,
   DoubleSide,
   Euler,
+  ExtrudeGeometry,
   Matrix4,
   MeshBasicMaterial,
   MeshStandardMaterial,
@@ -27,8 +29,10 @@ import {
   PlaneGeometry,
   Quaternion,
   ShaderMaterial,
+  Shape,
   SphereGeometry,
   TorusGeometry,
+  Vector2,
   Vector3,
   type Blending,
 } from 'three';
@@ -760,6 +764,114 @@ export class ModelBuilder {
     return this;
   }
 
+  /**
+   * A lofted tube through `rings` (centers along any path, each an ellipse of radii `r` =
+   * [side, depth] across the path): tapered limbs, hulls, tails, hoses. `power` > 2 squares the
+   * section towards a rounded rectangle (4 = clearly boxy). The side radius lies along `hint`
+   * (default +x) projected off the path. Smooth normals unless `flat`; both ends are capped
+   * unless `caps` says otherwise. `at` / `rot` / `scale` place the whole tube.
+   */
+  loft(
+    layer: Layer,
+    color: ColorLike,
+    rings: LoftRing[],
+    o: Place & { seg?: number; power?: number; hint?: V3; caps?: [boolean, boolean] } = {},
+  ): this {
+    return this.add(layer, loftGeometry(rings, o), color, o);
+  }
+
+  /** A round hose of radius `r` along a smooth curve through `points` (Catmull-Rom). */
+  hose(
+    layer: Layer,
+    color: ColorLike,
+    points: V3[],
+    r: number,
+    o: Place & { seg?: number; samples?: number } = {},
+  ): this {
+    const curve = new CatmullRomCurve3(points.map((p) => new Vector3(...p)));
+    const n = o.samples ?? Math.max(4, points.length * 3);
+    const rings: LoftRing[] = curve
+      .getSpacedPoints(n)
+      .map((p) => ({ at: [p.x, p.y, p.z] as V3, r }));
+    return this.add(layer, loftGeometry(rings, { seg: o.seg ?? 6 }), color, o);
+  }
+
+  /**
+   * A flat slab with the outline `pts` (x, y; counter-clockwise) and thickness `thick` along z,
+   * centered on z = 0, with chamfered edges: armor plates, fins, blades, panels. Faceted.
+   */
+  plate(
+    layer: Layer,
+    color: ColorLike,
+    pts: [number, number][],
+    thick: number,
+    o: Place & { bevel?: number } = {},
+  ): this {
+    const g = this.plateGeo(pts, thick, o.bevel ?? thick * 0.3);
+    return this.add(layer, g, color, { flat: true, ...o });
+  }
+
+  /** Box of size [w, h, d] with chamfered edges (`bevel`), standing on `at`. */
+  bbox(layer: Layer, color: ColorLike, size: V3, bevel: number, o: Place = {}): this {
+    const [w, h, d] = size;
+    const g = this.plateGeo(
+      [
+        [-w / 2, 0],
+        [w / 2, 0],
+        [w / 2, h],
+        [-w / 2, h],
+      ],
+      d,
+      bevel,
+    );
+    return this.add(layer, g, color, { flat: true, ...o });
+  }
+
+  private plateGeo(pts: [number, number][], thick: number, b: number): BufferGeometry {
+    const bevel = Math.min(b, thick * 0.45);
+    const shape = new Shape(pts.map(([x, y]) => new Vector2(x, y)));
+    return new ExtrudeGeometry(shape, {
+      depth: Math.max(1e-4, thick - 2 * bevel),
+      bevelEnabled: bevel > 0,
+      bevelThickness: bevel,
+      bevelSize: bevel,
+      bevelOffset: -bevel,
+      bevelSegments: 1,
+      curveSegments: 1,
+    }).translate(0, 0, -(thick - 2 * bevel) / 2);
+  }
+
+  /**
+   * A static sub-assembly drawn in its own frame (`build` around the origin), then placed by
+   * `at` / `rot` / `scale` and merged into this model's layers: a plate with its scuffs and
+   * trim, a pod with its lights. Moving parts and emitters inside it are not supported.
+   */
+  group(o: Place, build: (b: ModelBuilder) => void): this {
+    tmpE.set(...(o.rot ?? [0, 0, 0]));
+    tmpQ.setFromEuler(tmpE);
+    const m = new Matrix4().compose(
+      tmpP.set(...(o.at ?? [0, 0, 0])),
+      tmpQ,
+      tmpS.set(...(o.scale ?? [1, 1, 1])),
+    );
+    return this.transform(m, build);
+  }
+
+  /** Like `group`, but placed by any matrix (e.g. a scale across an axis). */
+  transform(m: Matrix4, build: (b: ModelBuilder) => void): this {
+    const sub = new ModelBuilder(Math.floor(this.rand() * 1e9));
+    build(sub);
+    if (sub.partSpecs.length || sub.emitterSpecs.length)
+      throw new Error('ModelBuilder.group: parts and emitters are not supported');
+    for (const l of LAYERS) {
+      for (const g of sub.geos[l]) {
+        g.applyMatrix4(m);
+        this.geos[l].push(g);
+      }
+    }
+    return this;
+  }
+
   /** A moving sub-model: `build` draws it around its pivot, `at` places the pivot. */
   part(
     at: V3,
@@ -792,6 +904,98 @@ export class ModelBuilder {
     }
     return { layers, parts: this.partSpecs, emitters: this.emitterSpecs };
   }
+}
+
+/** One ring of a loft: its center and radii ([across along the hint, the other way]). */
+export interface LoftRing {
+  at: V3;
+  r: number | [number, number];
+}
+
+/** See `ModelBuilder.loft`. */
+export function loftGeometry(
+  rings: LoftRing[],
+  o: { seg?: number; power?: number; hint?: V3; caps?: [boolean, boolean] } = {},
+): BufferGeometry {
+  const seg = o.seg ?? 10;
+  const e = 2 / (o.power ?? 2);
+  const n = rings.length;
+  const hint = new Vector3(...(o.hint ?? [1, 0, 0]));
+  const alt = new Vector3(0, 0, 1);
+  const pos: number[] = [];
+  const idx: number[] = [];
+  const P = rings.map((r) => new Vector3(...r.at));
+  const t = new Vector3();
+  const u = new Vector3();
+  const v = new Vector3();
+  const frames: { t: Vector3; u: Vector3; v: Vector3 }[] = [];
+  for (let i = 0; i < n; i++) {
+    t.subVectors(P[Math.min(n - 1, i + 1)]!, P[Math.max(0, i - 1)]!).normalize();
+    u.copy(hint).addScaledVector(t, -hint.dot(t));
+    if (u.lengthSq() < 1e-6) u.copy(alt).addScaledVector(t, -alt.dot(t));
+    u.normalize();
+    v.crossVectors(t, u);
+    frames.push({ t: t.clone(), u: u.clone(), v: v.clone() });
+  }
+  const ring = (i: number) => {
+    const r = rings[i]!.r;
+    const [a, b] = typeof r === 'number' ? [r, r] : r;
+    const f = frames[i]!;
+    for (let j = 0; j < seg; j++) {
+      const ang = (j / seg) * Math.PI * 2;
+      const c = Math.cos(ang);
+      const s = Math.sin(ang);
+      const x = Math.sign(c) * Math.pow(Math.abs(c), e) * a;
+      const y = Math.sign(s) * Math.pow(Math.abs(s), e) * b;
+      const p = P[i]!;
+      pos.push(
+        p.x + f.u.x * x + f.v.x * y,
+        p.y + f.u.y * x + f.v.y * y,
+        p.z + f.u.z * x + f.v.z * y,
+      );
+    }
+  };
+  for (let i = 0; i < n; i++) ring(i);
+  // Winding: outward faces are counter-clockwise (t x u = v, so going round u -> v along +t
+  // the quad (i, j), (i, j + 1), (i + 1, j) faces outwards).
+  for (let i = 0; i < n - 1; i++)
+    for (let j = 0; j < seg; j++) {
+      const a = i * seg + j;
+      const b = i * seg + ((j + 1) % seg);
+      const c = a + seg;
+      const d = b + seg;
+      idx.push(a, b, c, b, d, c);
+    }
+  const [cap0, cap1] = o.caps ?? [true, true];
+  const cap = (i: number, end: boolean) => {
+    const base = pos.length / 3;
+    const p = P[i]!;
+    pos.push(p.x, p.y, p.z);
+    for (let j = 0; j < seg; j++) {
+      const k = (i * seg + j) * 3;
+      pos.push(pos[k]!, pos[k + 1]!, pos[k + 2]!);
+    }
+    for (let j = 0; j < seg; j++) {
+      const a = base + 1 + j;
+      const b = base + 1 + ((j + 1) % seg);
+      if (end) idx.push(base, a, b);
+      else idx.push(base, b, a);
+    }
+  };
+  if (cap0) cap(0, false);
+  if (cap1) cap(n - 1, true);
+  const g = new BufferGeometry();
+  g.setAttribute('position', new BufferAttribute(new Float32Array(pos), 3));
+  g.setIndex(idx);
+  g.computeVertexNormals();
+  return g;
+}
+
+/** Euler rotation that turns +y towards `dir` (to lay a standing primitive along a line). */
+export function alignY(dir: V3): V3 {
+  const q = new Quaternion().setFromUnitVectors(Y, new Vector3(...dir).normalize());
+  const e = new Euler().setFromQuaternion(q);
+  return [e.x, e.y, e.z];
 }
 
 /** Point at radius `r` and angle `a` on a district plate (the slot layout's convention). */

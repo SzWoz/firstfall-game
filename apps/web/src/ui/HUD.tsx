@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useGameStore } from '../store/gameStore';
+import { BattlePanel, BattlesList } from './BattlePanel';
 import { DistrictPicker } from './DistrictPicker';
 import { DistrictView } from './DistrictView';
 import { LogPanel } from './LogPanel';
@@ -46,10 +47,12 @@ export function HUD() {
             <DistrictPicker />
           </>
         ))}
+      {view === 'battle' && <BattlePanel />}
+      {view === 'planet' && !inDistrict && <BattlesList />}
       {view === 'system' && (
         <div className="hint system-hint">Click your colony planet to return to the surface.</div>
       )}
-      <LogPanel />
+      {view !== 'battle' && <LogPanel />}
     </div>
   );
 }

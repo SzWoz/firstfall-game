@@ -6,7 +6,16 @@ import { BUILDINGS } from './data/buildings';
 import { DISTRICTS, maxDistrictLevel } from './data/districts';
 import { UPGRADES } from './data/upgrades';
 import { UNITS } from './data/units';
-import { resolveNestAttack, resolveUnitAttack } from './combat';
+import { BALANCE } from './data/balance';
+import {
+  getBattle,
+  isEngaged,
+  isTileInBattle,
+  openBattle,
+  playRound,
+  retreatFromBattle,
+} from './battle/engage';
+import { battleAbilitiesError, battleOrdersError } from './battle/query';
 import { canAffordFrom, payFrom } from './economy';
 import { allocId, cloneState, pushLog } from './draft';
 import { isCell, type CellId } from './grid';
@@ -25,9 +34,23 @@ import {
   ownedTiles,
   playerUnitCap,
   playerUnitCount,
-  unitAt,
+  hasArmyRoom,
+  unitGroup,
+  unitsAt,
 } from './queries';
-import type { BuildingId, City, DistrictId, GameState, Tile, UnitTypeId, UpgradeId } from './types';
+import type {
+  AbilityUse,
+  BattleState,
+  BuildingId,
+  City,
+  DistrictId,
+  GameState,
+  Tile,
+  Unit,
+  UnitOrder,
+  UnitTypeId,
+  UpgradeId,
+} from './types';
 
 export type Command =
   | { type: 'buildDistrict'; planetId: string; at: CellId; district: DistrictId }
@@ -35,8 +58,16 @@ export type Command =
   | { type: 'upgradeDistrict'; planetId: string; at: CellId }
   | { type: 'buildUpgrade'; planetId: string; at: CellId; slot: number; upgrade: UpgradeId }
   | { type: 'trainUnit'; cityId: string; unit: UnitTypeId }
-  | { type: 'moveUnit'; unitId: string; to: CellId }
-  | { type: 'attack'; unitId: string; target: CellId };
+  /** Moves units standing on one tile together; a subset splits the army, a friendly tile merges. */
+  | { type: 'moveUnits'; unitIds: string[]; to: CellId }
+  /** The listed units (one tile) open a battle against the adjacent enemy army or nest. */
+  | { type: 'attack'; unitIds: string[]; target: CellId }
+  /** The player's orders for the next round of a battle; the round is resolved at once. */
+  | { type: 'battleOrders'; battleId: string; orders: UnitOrder[]; abilities?: AbilityUse[] }
+  /** Plays the rest of this map turn's rounds of a battle with the AI on both sides. */
+  | { type: 'battleAutoResolve'; battleId: string }
+  /** The player's side leaves the battle; the survivors stay on their map tiles. */
+  | { type: 'battleRetreat'; battleId: string };
 
 export type CommandResult =
   { ok: true; state: GameState } | { ok: false; state: GameState; error: string };
@@ -58,8 +89,8 @@ export function buildDistrictError(
   if (!def.allowedTerrain.includes(tile.terrain))
     return `${def.name} cannot be built on this terrain.`;
   if (!isInBuildRange(state, cmd.planetId, cmd.at)) return 'Tile must border your territory.';
-  const occupant = unitAt(state, cmd.planetId, cmd.at);
-  if (occupant && occupant.owner !== 'player') return 'Hostile creatures occupy this tile.';
+  if (unitsAt(state, cmd.planetId, cmd.at).some((u) => u.owner !== 'player'))
+    return 'Hostile creatures occupy this tile.';
   const city = cityForBuild(state, cmd.planetId);
   if (!city) return 'No city on this planet.';
   if (!canAffordFrom(state, city.id, { materials: def.cost }))
@@ -209,7 +240,7 @@ function findSpawnTile(
     }
   const center = map.tiles[city.pos];
   if (center) candidates.push(center);
-  return candidates.find((t) => isPassable(t) && !unitAt(draft, planetId, t.cell));
+  return candidates.find((t) => isPassable(t) && hasArmyRoom(draft, planetId, t.cell, 'player', 1));
 }
 
 const trainUnit: Handler<Extract<Command, { type: 'trainUnit' }>> = (draft, cmd) => {
@@ -246,36 +277,108 @@ const trainUnit: Handler<Extract<Command, { type: 'trainUnit' }>> = (draft, cmd)
   return undefined;
 };
 
-const moveUnit: Handler<Extract<Command, { type: 'moveUnit' }>> = (draft, cmd) => {
-  const unit = draft.units[cmd.unitId];
-  if (!unit || unit.owner !== 'player') return 'You can only move your own units.';
-  const cost = reachableTiles(draft, unit).get(cmd.to);
-  if (cost === undefined) return 'Destination is out of reach.';
-  unit.pos = cmd.to;
-  unit.movesLeft -= cost;
+/** Read-only validation for moving a group of units; returns an error message or undefined. */
+export function moveUnitsError(
+  state: GameState,
+  cmd: Omit<Extract<Command, { type: 'moveUnits' }>, 'type'>,
+): string | undefined {
+  const group = unitGroup(state, cmd.unitIds, 'player');
+  if (typeof group === 'string') return group;
+  if (group.some((u) => isEngaged(state, u.id))) return 'Units in a battle can not move.';
+  if (!reachableTiles(state, group).has(cmd.to)) return 'Destination is out of reach.';
+  return undefined;
+}
+
+const moveUnits: Handler<Extract<Command, { type: 'moveUnits' }>> = (draft, cmd) => {
+  const error = moveUnitsError(draft, cmd);
+  if (error) return error;
+  const group = unitGroup(draft, cmd.unitIds, 'player') as Unit[];
+  const cost = reachableTiles(draft, group).get(cmd.to) as number;
+  for (const u of group) {
+    u.pos = cmd.to;
+    u.movesLeft -= cost;
+  }
   return undefined;
 };
 
-const attack: Handler<Extract<Command, { type: 'attack' }>> = (draft, cmd) => {
-  const unit = draft.units[cmd.unitId];
-  if (!unit || unit.owner !== 'player') return 'You can only attack with your own units.';
-  if (unit.hasAttacked) return 'This unit has already attacked this turn.';
-  const map = getMap(draft, unit.planetId);
-  if (!map || !neighborsOf(map, unit.pos).includes(cmd.target)) return 'Target must be adjacent.';
+/** Read-only validation for an attack; returns an error message or undefined. */
+export function attackError(
+  state: GameState,
+  cmd: Omit<Extract<Command, { type: 'attack' }>, 'type'>,
+): string | undefined {
+  const group = unitGroup(state, cmd.unitIds, 'player');
+  if (typeof group === 'string') return group;
+  if (group.some((u) => isEngaged(state, u.id))) return 'Units in a battle can not attack.';
+  if (group.some((u) => u.hasAttacked)) return 'A selected unit has already attacked this turn.';
+  const first = group[0] as Unit;
+  const map = getMap(state, first.planetId);
+  if (!map || !neighborsOf(map, first.pos).includes(cmd.target)) return 'Target must be adjacent.';
   const tile = map.tiles[cmd.target];
   if (!tile) return 'Invalid target.';
-  const enemy = unitAt(draft, unit.planetId, cmd.target);
-  unit.hasAttacked = true;
-  unit.movesLeft = 0;
-  if (enemy && enemy.owner !== unit.owner) {
-    resolveUnitAttack(draft, unit.id, enemy.id);
-    return undefined;
+  const enemies = unitsAt(state, first.planetId, cmd.target).some((u) => u.owner !== 'player');
+  if (!enemies && !tile.nest) return 'Nothing hostile there.';
+  if (isTileInBattle(state, first.planetId, cmd.target))
+    return 'A battle is already fought there; armies next to it join as reinforcements.';
+  return undefined;
+}
+
+/** Opens a battle of the group against the whole army (and nest) on the target tile. */
+const attack: Handler<Extract<Command, { type: 'attack' }>> = (draft, cmd) => {
+  const error = attackError(draft, cmd);
+  if (error) return error;
+  const group = unitGroup(draft, cmd.unitIds, 'player') as Unit[];
+  openBattle(draft, (group[0] as Unit).planetId, cmd.target, group);
+  return undefined;
+};
+
+/** A battle the player can still play rounds in this map turn, or an error message. */
+export function battleRoundError(state: GameState, battleId: string): string | undefined {
+  const battle = getBattle(state, battleId);
+  if (!battle) return 'No such battle.';
+  if (battle.result) return 'This battle is over.';
+  if (battle.roundsThisTurn >= BALANCE.battleRoundsPerTurn)
+    return 'This battle has played its rounds for this turn.';
+  return undefined;
+}
+
+const battleOrders: Handler<Extract<Command, { type: 'battleOrders' }>> = (draft, cmd) => {
+  const roundError = battleRoundError(draft, cmd.battleId);
+  if (roundError) return roundError;
+  const error = battleOrdersError(
+    getBattle(draft, cmd.battleId) as BattleState,
+    'player',
+    cmd.orders,
+  );
+  if (error) return error;
+  const abilities = cmd.abilities ?? [];
+  const abilityError = battleAbilitiesError(
+    getBattle(draft, cmd.battleId) as BattleState,
+    'player',
+    abilities,
+  );
+  if (abilityError) return abilityError;
+  playRound(draft, cmd.battleId, cmd.orders, abilities);
+  return undefined;
+};
+
+const battleAutoResolve: Handler<Extract<Command, { type: 'battleAutoResolve' }>> = (
+  draft,
+  cmd,
+) => {
+  const error = battleRoundError(draft, cmd.battleId);
+  if (error) return error;
+  for (;;) {
+    const b = getBattle(draft, cmd.battleId);
+    if (!b || b.roundsThisTurn >= BALANCE.battleRoundsPerTurn) break;
+    playRound(draft, cmd.battleId, 'auto');
   }
-  if (tile.nest) {
-    resolveNestAttack(draft, unit.id, tile);
-    return undefined;
-  }
-  return 'Nothing hostile there.';
+  return undefined;
+};
+
+const battleRetreat: Handler<Extract<Command, { type: 'battleRetreat' }>> = (draft, cmd) => {
+  if (!getBattle(draft, cmd.battleId)) return 'No such battle.';
+  retreatFromBattle(draft, cmd.battleId);
+  return undefined;
 };
 
 export function applyCommand(state: GameState, cmd: Command): CommandResult {
@@ -297,11 +400,20 @@ export function applyCommand(state: GameState, cmd: Command): CommandResult {
     case 'trainUnit':
       error = trainUnit(draft, cmd);
       break;
-    case 'moveUnit':
-      error = moveUnit(draft, cmd);
+    case 'moveUnits':
+      error = moveUnits(draft, cmd);
       break;
     case 'attack':
       error = attack(draft, cmd);
+      break;
+    case 'battleOrders':
+      error = battleOrders(draft, cmd);
+      break;
+    case 'battleAutoResolve':
+      error = battleAutoResolve(draft, cmd);
+      break;
+    case 'battleRetreat':
+      error = battleRetreat(draft, cmd);
       break;
     default: {
       const never: never = cmd;

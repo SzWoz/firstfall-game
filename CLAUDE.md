@@ -65,7 +65,8 @@ In dev builds, the web store is exposed as `window.__firstfall` (`getState()`, `
    (`sim/commands.ts`) plus `{ type: 'endTurn' }`. `applyAction(state, action) => { ok, state, error? }`
    never mutates its input. Internally `applyCommand` and `endTurn` clone the state (`cloneState`)
    and mutate only that private draft. Helpers that take a `draft` (in `draft.ts`, `combat.ts`,
-   `fauna.ts`) must only ever receive such a clone.
+   `fauna.ts`, `battle/engage.ts`) must only ever receive such a clone. `resolveRound` clones
+   the battle it gets.
 4. **Determinism.** All randomness goes through `sim/rng.ts` (mulberry32). Its state lives in
    `GameState.rngState`. `Math.random()` and `Date` are banned in `packages/sim` (enforced by
    ESLint). Iterate in a deterministic order (e.g. units sorted by id). A game is fully defined by
@@ -98,19 +99,29 @@ In dev builds, the web store is exposed as `window.__firstfall` (`getState()`, `
    `neighborsOf(map, cell)` / `gridOf(map)` from `queries.ts` in rules. +y is the north pole.
    Planets differ in size (`map.frequency`, see Game rules), never hard-code a frequency or
    cell count; cells keep the same world size on every planet.
-10. **The planet is a globe; the grid is only an overlay.** There are two views:
+10. **The planet is a globe; the grid is only an overlay.** There are two map views (plus the
+    battle view, built the same way: a continuous displaced ground from the field's patches with
+    the same texture sets and terrain shader in flat mode, the hex grid draped as lines, clicks
+    raycast the ground and map the hit to the nearest hex; the field is built in field units, hex
+    circumradius 1, and drawn in one group scaled by `BATTLE_HEX_SIZE` (2) world units, under an
+    OrbitControls camera from a close-up of one squad to the whole field):
     - `SystemView`: the 3D solar system (sun and clickable planets on orbits). Orbit position =
       `orbitPhase + orbitSpeed * turn`, plus a visual-only drift.
     - `PlanetView`: one planet as a continuous, displaced, vertex-colored globe (plus ocean,
       rivers, atmosphere) with the cell grid, territory and highlights draped over it. Custom camera
       rig (`render/planet/cameraController.ts`, no OrbitControls): left drag pans the globe under
       the cursor, right drag turns the heading and tilt around the focus, the wheel zooms (no
-      automatic tilt); a quaternion frame at the focus, so no pole or up-vector flips. Clicks raycast the globe and
+      automatic tilt); a quaternion frame at the focus, so no pole or up-vector flips. It orbits
+      the ground under the focus and keeps clear of the ground under the camera; the closest zoom
+      is about half a cell spacing (a squad fills the view), the farthest 3 planet radii. Clicks raycast the globe and
       map the hit direction to a cell. Only planets with `playable: true` have a `map`.
-      The globe radius is `planetRadius(map)` (20 world units at frequency 16, growing linearly
+      The globe radius is `planetRadius(map)` (40 world units at frequency 16, growing linearly
       with the frequency, so hexes keep their on-screen size) and the ground mesh has
       `8 * frequency` subdivisions; both live on the `PlanetSurface` (`surface.radius`,
-      `surface.meshFrequency`). Use them, not constants, for anything in world units.
+      `surface.meshFrequency`). Use them, not constants, for anything in world units. The
+      look was tuned at radius 20: every other world-unit length of the planet view (relief
+      `LAND_SCALE` / `SEA_SCALE`, rivers, water, shader detail, lifts) is a tuned value times
+      `WORLD_SCALE` (2, `render/planet/surface.ts`); models scale with `modelScale(cellSpacing)`.
       The globe is derived only from tile data (`terrain`, `elevation`) and the river polylines in
       `map.rivers`, plus visual detail noise seeded by `map.detailSeed` (`render/planet/surface.ts`), so editing tiles edits the
       planet. Gameplay never reads the rendered surface.
@@ -119,9 +130,10 @@ In dev builds, the web store is exposed as `window.__firstfall` (`getState()`, `
     Haven photo textures (`apps/web/public/textures/terrain/`, credits in `CREDITS.md`), grouped
     into at most 8 texture sets in `render/terrain/looks.ts`; each terrain maps to one set
     (`TERRAIN_SET`, so a new terrain id won't compile until you pick its set). Districts and their
-    buildings are detailed, animated procedural models (see "Models" below); units and UI stay
-    simple basic geometry. Visual-only code may use `Math.sin`, GLSL noise etc.; it must
-    never feed back into the sim.
+    buildings are detailed, animated procedural models (see "Models" below); every unit is an
+    animated squad of several procedural figures (see "Unit models and animations" below); the
+    UI stays simple. Visual-only code may use `Math.sin`, GLSL noise etc.; it must never feed
+    back into the sim.
 
 ## Packages in detail
 
@@ -144,11 +156,17 @@ packages/sim/src/
   fauna.ts      fauna AI and nest spawning
   turn.ts       endTurn (+ turn.test.ts)
   draft.ts      cloneState, allocId, pushLog (draft-only helpers)
+  battle/       tactical battles (plan and API: docs/tactical-combat.md, "As built (slice 1)"):
+                hexgrid.ts (flat axial hex grid), field.ts (generateBattleField, LOS, cover),
+                query.ts (read-only: paths, hit chance, visibility, battleOrdersError),
+                resolve.ts (resolveRound + event timeline), ai.ts (aiOrders), engage.ts (map
+                side: openBattle, reinforcements, playRound, autoPlayBattles) (+ *.test.ts)
   testing.ts    hand-built fixtures for tests (makeTestState, addUnit, setTerrain, line, neighbors)
   data/         static, typed definitions: terrain.ts, districts.ts, units.ts, balance.ts,
                 planetgen.ts (all planet generator knobs, incl. the planet sizes and features),
                 features.ts (resource features), resources.ts (resource ids and names), tileStats.ts (stat defs, terrain base stats,
-                STAT_RULES), buildings.ts (buildings that stand in district slots)
+                STAT_RULES), buildings.ts (buildings that stand in district slots),
+                battlefield.ts (OBSTACLES, PATCH_RULES and BATTLE_ABILITIES for battlefields)
 
 packages/protocol/src/index.ts   GameActionSchema, CreateGameBodySchema, PostActionsBodySchema,
                                  GameSummary/GameDetail/PostActionsResponse, ApiError codes
@@ -164,7 +182,9 @@ apps/server/test/  integration tests against firstfall_test (helpers.ts: createT
 
 apps/web/src/
   api/client.ts    typed fetch wrapper for the API (ApiRequestError)
-  store/           gameStore.ts (sessions: local guest | remote; sync queue), persistence.ts (IndexedDB)
+  store/           gameStore.ts (sessions: local guest | remote; sync queue; battle view, drafted
+                   orders and playback), battle.ts (round preview on a clone, planned unit state),
+                   persistence.ts (IndexedDB)
   render/          R3F scenes: SystemView, PlanetView, Structures, UnitMesh, TextSprite,
                    Forests (instanced trees), Features (instanced feature markers);
                    planet/scatter.ts holds their shared placement helpers
@@ -172,15 +192,28 @@ apps/web/src/
                    shaders), Model.tsx (draws a ModelSpec, ModelClock), palette.ts (faction
                    colors -> tones), districts.ts (district plates by level), buildings.ts (one
                    model per building and tier), upgrades.ts (upgrade models in the plate gaps)
+  render/units/    unit squads: rig.ts (RigBuilder: figures as bones, skinned and merged per
+                   layer), animations.ts (AnimationId, Pose, clips), marine.ts / crawler.ts (model
+                   + clip set), unitModels.ts (UNIT_MODELS, rig cache, squad scales), squad.ts
+                   (SquadInstance: state machine, blending, hp figures, particles), UnitSquad.tsx,
+                   battleAnim.ts (clip from playback events / cover), dying.ts + DyingUnits.tsx
+                   (death clip of units removed from the map), mapUnit.ts (map placement, walks)
   render/planet/   globe: surface.ts (height/color field from tiles), rivers.ts (river courses
                    splined from map.rivers; carves beds and valleys into the surface), geometry.ts
                    (globe, ocean, river ribbons, grid lines, cell overlays, anchors),
                    terrainMaterial.ts (shader detail), waterMaterial.ts (ocean + river water),
                    Globe.tsx, CellOverlay.tsx, placement.ts, cameraController.ts (planet camera)
+  render/battle/   BattleView.tsx (third view: tactical field, units, planning overlays, round
+                   playback), layout.ts (cell positions on the terrain, timeline sampling),
+                   terrain.ts (continuous displaced ground, water, relief-following hex lines,
+                   draped overlays, height lookup and raycast; built once per field),
+                   decor.ts (instanced trees, rocks, bushes, reeds, crystals), structures.ts
+                   (wall, gate, vent, block and nest models), scene.ts (water, sky, fog)
   render/terrain/  looks.ts (ground texture sets and variants), textureArrays.ts (packs the photos
                    into two texture arrays for the triplanar splat)
   ui/              MainMenu (auth, game list, guest), TopBar/ResourceBar, SelectionPanel, DistrictPicker,
-                   DistrictView (zoomed-in district: building and upgrade slots, level), LogPanel, HUD
+                   DistrictView (zoomed-in district: building and upgrade slots, level),
+                   BattlePanel (battle planning, battles list), LogPanel, HUD
 ```
 
 ## API
@@ -295,16 +328,72 @@ Every error body has the `ApiError` shape `{ error, code, failedAt?, seq? }`.
   Thresholds are percentiles, so every seed gets a similar mix. The city starts on plains away
   from the poles, with passable neighbors, forest and hills/mountains nearby, and at least 15% of
   the planet reachable by land. Nests go on reachable plains/forest/swamp far enough away.
-- Units: one per tile. Both water types and nests are impassable. Moving costs the terrain's `moveCost`. A
-  newly trained unit can act from the next turn. An attack targets an adjacent enemy or nest and
-  ends the unit's movement.
-- Damage = `round(atk² / (atk + def) * damageScale) + rand(-1..1)`, minimum 1. Defense includes the
-  defender's terrain bonus. A defender that survives counterattacks. Nests don't counterattack;
-  destroying one sets `milestones.firstNestDestroyed`.
-- Fauna: each nest spawns a Crawler every `nestSpawnInterval` turns, up to `maxFaunaPerNest` alive.
-  A Crawler hunts player units within `sight`, otherwise raids a city within sight (steals
-  resources), otherwise wanders, leashed to its nest.
-- `endTurn` order: production per network → fauna act → turrets fire → nests spawn → player units refresh → `turn++`.
+- Armies (derived, never stored): the units of one owner on a tile form an army, at most
+  `BALANCE.armySize` (6); a tile never holds two owners. `unitsAt` lists them, `unitGroup`
+  validates a group, `hasArmyRoom` checks space. `moveUnits { unitIds, to }` moves units of one
+  tile together, as far as the slowest; a subset splits the army, a friendly tile merges into it
+  (armies pass through friendly tiles, never hostile ones). `attack { unitIds, target }` opens a
+  battle (below) against the adjacent tile. Fauna on one tile act as a pack (fauna.ts).
+- Units: both water types and nests are impassable. Moving costs the terrain's `moveCost`. A
+  newly trained unit can act from the next turn.
+- Battles (`sim/battle/`, docs/tactical-combat.md): `attack` opens a battle between the group and
+  everything hostile on the target tile (the whole army, a nest as a structure with the nest's
+  hp); a fauna pack attacking an army in `endTurn` opens one too (city raids stay instant). It is
+  stored in `GameState.battles` with its own RNG (seeded from the game RNG) and its own field:
+  the 7 map hexes become 7 hex patches of radius 4 on a flat axial grid, built from tile data by
+  `PATCH_RULES` (`sim/data/battlefield.ts`: obstacles with cover / sight, slow and high cells;
+  a forest patch is mostly woods, a hill patch mostly high ground, a swamp patch mostly slow
+  wetland, and rivers join across neighboring river patches as one course; `connectOpenGround`
+  clears the fewest obstacles so no open cell is cut off).
+  Units on the field are engaged: they can't move or attack on the map; a tile in a battle can't
+  be attacked again. Rounds are WEGO: both sides' `UnitOrder`s (stance + move / shoot / melee
+  steps paid with AP, `UnitDef.tactical`) run together over `battleRoundTicks` ticks in
+  `resolveRound`, which also returns an event timeline (never stored). Hit chance = aim − cover
+  − range penalty + high ground (− overwatch / advance penalty), clamped 5..95, one battle-RNG
+  roll; damage is `rollDamage` against the plain unit defense; melee always hits. Commands:
+  `battleOrders` (one round, fauna orders from `aiOrders`), `battleAutoResolve` (this turn's
+  remaining rounds, AI on both sides), `battleRetreat`. A battle gets `battleRoundsPerTurn` (3)
+  rounds per map turn. Each turn, armies on a battle's 7 hexes join its reinforcement queue and
+  enter while their side has fewer than `battleMaxUnits` (12) on the field. After every round hp
+  go back to the map units, the dead are removed for good, the nest's hp is written back (a
+  destroyed nest becomes plains and sets `milestones.firstNestDestroyed`). A battle ends when a
+  side has no units, structures or queue left, on retreat, or after `battleMaxRounds` (the
+  defender wins).
+- Damage (`combat.ts`) = `round(atk² / (atk + def) * damageScale) + rand(-1..1)`, minimum 1. On
+  the map (turrets) defense includes the tile bonus (`tileDefenseBonus`); battles use cover
+  instead.
+- Nests (`sim/data/fauna.ts`, `NEST_LEVELS`): a nest has a level 1–3 (`NestState.level`, rolled
+  at generation with `PLANETGEN.nestLevelWeights`, the nest nearest the start is level 1) that
+  grows every `BALANCE.nestLevelUpTurns` turns (`ageNests`; damage doesn't reset it). Its level
+  sets the fauna tiers it may spawn (`UnitDef.tier`), its capacity (most of its units alive) and
+  `respawnTurns`. Below capacity its timer (`respawnIn`) counts down and spawns one unit, joining
+  a pack of the same nest next to it when there is room; a full nest's timer stands still.
+- Fauna: each nest spawns Crawlers as above.
+  A pack hunts player armies within `sight` (opening a battle), otherwise raids a city within
+  sight (steals resources), otherwise wanders, leashed to its nest. Engaged fauna don't act on
+  the map and turrets don't fire at them.
+- Battlefield structures (`sim/battle/`, `PATCH_RULES.district` / `.upgrade`): a district's
+  patch has one full-cover `building` block per built slot around its center; `perimeterWall`
+  adds a gated `wall` ring; `defenseTurret` adds a turret trait (`BattleField.traits`): an enemy
+  entering the patch takes one auto shot per round per turret, and the map turret stays silent
+  while its patch is in a battle. A nest battle broods (`NEST_LEVELS.broodEvery` / `broodCount`):
+  new map fauna on the nest tile that enter the field or the fauna queue; after the battle the
+  nest's fauna above its capacity burrow back. A battle against a fauna army away from its nest
+  is a swarm battle (`BattleState.swarm`): it broods on the swarm's own tile at its home nest's
+  level, from a pool of its starting unit count; afterwards surviving brood rejoins the army up
+  to 6, the rest returns to the nest within its capacity or burrows away.
+- Side abilities (`BATTLE_ABILITIES` in `sim/data/battlefield.ts`, named by
+  `PATCH_RULES.upgrade[id].ability`, given by the upgrade's trait to its owner): used with
+  `battleOrders { ..., abilities: [{ ability, source: traitId, target? }] }`, validated by
+  `battleAbilitiesError`, acting at tick 0 on the units then in their cells, then on cooldown
+  (`BattleState.cooldowns`). Defense turret: suppressing fire (area, enemies −25 aim this round
+  and −1 AP next round); perimeter wall: seal gates (gates impassable this round); crop drones:
+  spotting (+15 aim at enemies in the area this round); auto haulers: supply drop (+1 AP next
+  round to own units in the area). Fusion cell and holo training have no battle role. The
+  player's auto AI uses ready abilities (`aiAbilities`).
+- `endTurn` order: battles auto-play their remaining rounds (AI, battle id order) → production
+  per network → fauna packs act → turrets fire → nests age → nests spawn → reinforcements join
+  battle queues, battles get their rounds back → player units refresh → `turn++`.
   The year is shown as `FF+<turn>`.
 
 ## How to add a new district type
@@ -335,6 +424,7 @@ structure gets its model the same way, at the same level of detail:
 - **Far future:** the game is set centuries ahead, so finished structures look futuristic:
   faceted and octagonal hulls, glass domes and bands, glowing trim and energy rings, hovering
   and spinning parts, holograms, drones. Nothing should look like a present-day building.
+  The same holds for units, poor ones included (see "Unit models and animations").
 - **Tiers by district level** (`ModelCtx.tier` = district level): level 1 is a poor, makeshift
   outpost (bare levelled ground, worn prefab containers, tarps, crates, rust, scavenged parts,
   no trim lights), level 2 the finished futuristic version, level 3 adds extras (a second
@@ -392,6 +482,92 @@ palette)`) and
   building's color). Check new models up close in the district view and from the normal globe
   view before finishing.
 
+## Unit models and animations
+
+Every unit is drawn as a **squad of several figures** (a marine unit is 5 soldiers, a crawler
+unit a brood of 5 bugs of different sizes), built in code from the same primitives as the
+structures (`ModelBuilder`, layers `body` / `metal` / `glass` / `lights` / `beams`, no
+downloaded model files). Code lives in `apps/web/src/render/units/`.
+
+- **Space setting, always:** the game is set centuries in the future, among the stars. Every
+  unit must read as science fiction at a glance, including the poorest, cheapest ones.
+  "Poor" means worn, mass-produced, patched sci-fi gear, never present-day or historical
+  equipment. A cheap infantryman still wears a sealed environment suit or a vacuum-rated
+  helmet with a lit visor, breathing gear, armor plates over the suit, and carries an energy or
+  gauss weapon with glowing parts, cells or emitters, not a rifle that looks like a modern firearm.
+  Use the futuristic language of the structures: angular and faceted shapes, glowing trim and
+  status lights in the palette's `glow`, and tech details (antennas, sensor pods, drones,
+  jump packs, holo-markers). Alien fauna look alien: bioluminescence, strange anatomy, not an
+  Earth insect copy. If a model could pass for a soldier or animal of today, it is wrong.
+
+- **One model per unit type:** `UNIT_MODELS: Record<UnitTypeId, UnitModelDef>` in
+  `unitModels.ts`, so a new unit type won't compile without one. A `UnitModelDef` has its bone
+  roles, `build(tones)` (a `RigBuilder` squad), `base` (pose applied before every clip),
+  `clips`, `fx` (particle bursts: `hurt`, `attack`, `death`, optional `walk`), `colors`
+  (`faction`: painted from the palette tones like the structures; `fauna`: fixed creature
+  colors), `size` and the click target `hit`.
+- **Rig:** each figure is a set of bones (body parts: hips / torso / head / arms / legs / weapon
+  for soldiers, body / abdomen / head / mandibles / claws / six legs for bugs). Each bone's
+  primitives are drawn around its pivot; `RigBuilder` merges the whole squad into one skinned
+  geometry per layer (rigid weights), so a squad costs one draw call per layer and animating it
+  is one transform per bone per frame. Rigs are built once per type and palette and cached
+  (`unitRig`); never rebuild geometry per frame. Figures are authored in meters (a soldier is
+  about 1.8 tall, front +z); `MAP_SQUAD_SCALE` / `BATTLE_SQUAD_SCALE` fit them to the views.
+- **The full clip set is mandatory:** `ClipSet = Record<AnimationId, Clip>` with
+  `idle, walkMap, walkBattle, attackMap, attackBattle, hurt, block, cover, death`
+  (`animations.ts`), so a missing clip doesn't compile. A clip is a pure function of time that
+  writes a figure's pose (`Pose.rot / off / scale` per bone role); it gets `t` (seconds into the
+  clip), `time` (global), a per-figure `seed`, the figure index and the squad size, so figures
+  never move in sync. `ONE_SHOT` gives the one-shot lengths (attacks, hurt, block, death);
+  after one the squad falls back to its rest state (`idle` or `cover`). Clips cross-fade.
+  Fewer figures stand as hp drops (`hpFrac`); fallen figures play `death` and sink away.
+- **Look:** marines are stocky, heavy, mass-produced and worn line troopers in two-tone armor (the parts are
+  authored slim and reshaped per bone by `shapes()` in `marine.ts`: shorter legs and torso, wider and deeper
+  torso and hips, thicker limbs, a slightly smaller helmet): light hull plates
+  (palette `hull`, scuffed, some worn replacements) with faction-accent stripes and panels over
+  a dark flexible undersuit (`frame`) seen at the joints and waist. A big rounded-angular
+  helmet encloses the head: a dark wrap-around visor with a lit HUD line (`glow`), a raised
+  accent crest ridge, ear pods and a sensor lens on one side, over a ribbed metal neck seal with
+  hoses. Chunky faceted chest and back shells and layered abdomen plates, large rounded
+  pauldrons, thick bracers with accent bands and ribbed cuffs, bulky gauntlets with segmented
+  fingers, a heavy utility belt (pouches, a console module, a medical pouch with a red cross),
+  thigh, knee and shin plates, armored boots, a compact life-support pack with LEDs, and a
+  long dark rifle with an integrated scope and a long shroud (one heavy variant with a drum
+  cell). Per-figure variety: old faceted helmets, tape, mismatched pauldrons and shins, slung
+  kit. The leader has a long blinking antenna, a headlamp and a hovering holo drone. The
+  crawler brood is five original aliens of different sizes and color schemes: an eyeless head
+  with a split jaw and membrane frills, sensory stalks with lit bulbs, lopsided chitin shells, a
+  translucent dorsal sail, a glowing sac and veins, raptorial sickle arms and six many-jointed
+  legs. Shooters have a muzzle-flash bone in `lights` (scaled to 0 except while firing), plus
+  smoke; hits show sparks or ichor. Extra kit primitives for organic shapes: `loft`
+  (superellipse sections along a path), `hose` (spline tube), `plate` (chamfered extruded
+  outline), `bbox` (chamfered box) and `group` (a transformed sub-assembly).
+- **Motion:** marines plant their feet with two-bone leg IK (`stance`, `stride`), aim with an
+  analytic arm solver (`solveAim`) and keep the left hand on the gun (`leftArm`). They move
+  like trained soldiers: idle is a combat-ready stance (knees bent, feet staggered, rifle at
+  low ready, each figure sweeping its own sector, one on a knee), the battle walk a crouched
+  advance with the rifle shouldered and no bob, the map walk a patrol at low ready; they fire
+  in controlled bursts from a bladed stance or a knee, kneel and peek from cover, brace behind
+  the rifle, stagger when hit and collapse heavily. The squad stands in a loose wedge.
+  Crawlers walk an alternating tripod gait with body bob, abdomen lag and stalk bounce, coil
+  and lunge with a bite, shudder when hit and flip over to die. Per-figure seeds keep every
+  figure out of sync. Walk clips take their step phase from `ClipCtx.dist`, the meters the
+  squad has actually moved (measured by `SquadInstance` in world space and divided by the
+  squad's and figure's scale), one cycle per stride length, so feet never slide at any speed or
+  view scale; a map cell is several squad lengths, so map and battle moves are runs.
+- **Driving it** (`UnitSquad` props `state`, `stateKey`, `stateAge`, `duration`, `rest`,
+  `hpFrac`, `facing`, `fade`): on the map `UnitMesh` reacts to what it sees change (position →
+  `walkMap` while the squad glides to the new tile, `hasAttacked` set → `attackMap`, hp drop →
+  `hurt`; a removed unit → `death` via `DyingUnits`). In battle `battleAnim.ts` derives the clip
+  from the playback events (move → `walkBattle`, aim / hit / miss by the unit →
+  `attackBattle`, hit on it → `hurt`, miss on it → `block`, death → `death`) and, standing still,
+  `cover` when the sim's `coverAgainst` gives it cover against the nearest enemy, else `idle`.
+  Read rules only through sim helpers; never re-derive them in render code.
+- **Visual only:** squads never read or change game rules beyond static data and read-only
+  sim queries. In dev builds `window.__squads` (by `unitSeed(id)`) shows each squad's clip and
+  history; set `window.__squadForce = { state: 'death', stateKey: Date.now() }` to force a clip
+  on every squad (null releases it). Check a new unit up close in the battle view and on the globe, with every clip.
+
 ## How to add a tile stat rule or a feature
 
 - A situational stat rule: append a `StatRule` (`applies(ctx)`, `add`, `label`) to `STAT_RULES` in
@@ -402,6 +578,18 @@ palette)`) and
 - A new stat: add it to `TileStatId`, `TILE_STATS` and `emptyStats`, then let some district use it
   in `statYield`.
 - All of these change income or maps: add tests and bump `SIM_VERSION`.
+
+## How to add a battle terrain rule
+
+- What a terrain, river or feature puts on its battlefield patch is a row in `PATCH_RULES`
+  (`sim/data/battlefield.ts`): obstacle clusters, `slow` and `high` cells, or `blocked`. A new
+  obstacle kind gets an id in `BattleObstacleId` (types.ts) and an `ObstacleDef` in `OBSTACLES`
+  (cover 1/2, sight clear/thick/block). A new `TerrainId` or `FeatureId` won't compile until it
+  has a row.
+- Districts, buildings and upgrades get their own `PATCH_RULES` tables in slice 3: keep battle
+  bonuses as data there, never as special cases in `battle/resolve.ts`.
+- New tactical stats for a unit type go in its `UnitDef.tactical` block.
+- It changes battles: add tests (`battle/*.test.ts`) and bump `SIM_VERSION`.
 
 ## How to add a new building
 
@@ -429,12 +617,14 @@ palette)`) and
 
 1. Add its id to `UnitTypeId` in `packages/sim/src/types.ts`.
 2. Add a `UnitDef` to `UNITS` in `packages/sim/src/data/units.ts` (owner, stats, moves, cost,
-   upkeep, sight). The protocol schema reads unit ids from `UNITS`.
+   upkeep, sight, and its battle stats in `tactical`). The protocol schema reads unit ids from `UNITS`.
 3. Player units: list the id in some district's `enablesUnits`. `trainUnit` and the UI pick that up.
    Make the Train button generic if more than one trainable unit exists (it is hard-wired to Marine
    right now).
    Fauna units: spawn them from `fauna.ts` (e.g. a per-nest spawn table in `data/`).
-4. Give it a look in `apps/web/src/render/UnitMesh.tsx`. Use basic geometry.
+4. Give it a squad model in `UNIT_MODELS` in `apps/web/src/render/units/unitModels.ts` (a
+   `Record<UnitTypeId, …>`, so it won't compile without one) with its full clip set, following
+   "Unit models and animations" above. Map and battle views pick it up.
 5. Add tests for any new rules (combat, movement, AI), and bump `SIM_VERSION`.
 
 ## How to add a new player command

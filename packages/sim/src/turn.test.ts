@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { BALANCE } from './data/balance';
 import { DISTRICTS } from './data/districts';
 import { UNITS } from './data/units';
+import { nestLevelDef } from './data/fauna';
 import { applyCommand } from './commands';
 import type { CellId } from './grid';
 import { createNewGame } from './newGame';
@@ -124,27 +125,32 @@ describe('endTurn', () => {
     expect(next.units[u.id]?.hasAttacked).toBe(false);
   });
 
-  it('spawns fauna from nests on the spawn interval, up to the cap', () => {
+  it('a level 1 nest spawns after its respawn time, up to its capacity', () => {
     let s = makeTestState();
     const nest = line(s, cityPos(s), 6)[6] as CellId;
     setTerrain(s, nest, 'alienNest');
-    s.turn = BALANCE.nestSpawnInterval;
+    const def = nestLevelDef(1);
+    for (let i = 0; i < def.respawnTurns - 1; i++) s = endTurn(s);
+    expect(Object.values(s.units).filter((u) => u.owner === 'fauna')).toHaveLength(0);
     s = endTurn(s);
     let fauna = Object.values(s.units).filter((u) => u.owner === 'fauna');
     expect(fauna).toHaveLength(1);
     expect(fauna[0]?.homeNest).toBe(nest);
     expect(distance(s, fauna[0]?.pos ?? nest, nest)).toBe(1);
-    for (let i = 0; i < BALANCE.nestSpawnInterval * 4; i++) s = endTurn(s);
+    // Stay below the first level-up.
+    for (let i = 0; i < def.respawnTurns * 4; i++) s = endTurn(s);
     fauna = Object.values(s.units).filter((u) => u.owner === 'fauna');
-    expect(fauna.length).toBeLessThanOrEqual(BALANCE.maxFaunaPerNest);
+    expect(fauna.length).toBeLessThanOrEqual(def.capacity);
   });
 
-  it('fauna attacks an adjacent marine', () => {
+  it('fauna attacks an adjacent marine: the battle is fought from the next turn', () => {
     const s = makeTestState();
     const m = addUnit(s, 'marine', line(s, cityPos(s), 2, 2)[2] as CellId);
     addUnit(s, 'crawler', line(s, cityPos(s), 3, 2)[3] as CellId, { hp: 100 });
     const next = endTurn(s);
-    expect(next.units[m.id]?.hp ?? 0).toBeLessThan(UNITS.marine.maxHp);
+    expect(next.battles).toHaveLength(1);
+    const after = endTurn(next);
+    expect(after.units[m.id]?.hp ?? 0).toBeLessThan(UNITS.marine.maxHp);
   });
 
   it('fauna moves toward and raids the city when no units are around', () => {
