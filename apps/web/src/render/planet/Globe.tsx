@@ -32,7 +32,7 @@ import {
   setWaterTime,
   type WaterMaterial,
 } from './waterMaterial';
-import { BASE_PLANET_RADIUS, SEA_SCALE, type PlanetSurface } from './surface';
+import { BASE_PLANET_RADIUS, SEA_SCALE, WORLD_SCALE, type PlanetSurface } from './surface';
 
 interface GlobeGeometries {
   ground: BufferGeometry;
@@ -50,9 +50,9 @@ interface GlobeGeometries {
  * depth). The ocean is then drawn before the other transparent things, so its depth hides them
  * as the floor did.
  */
-const HIDDEN_SEA_FLOOR = 0.35;
+const HIDDEN_SEA_FLOOR = 0.35 * WORLD_SCALE;
 /** Ground higher than this above sea level gets no water surface under it. */
-const DRY_LAND = 0.08;
+const DRY_LAND = 0.08 * WORLD_SCALE;
 
 /**
  * The globe's geometries, built once per surface (a second or more on big planets) and kept
@@ -64,7 +64,7 @@ function globeGeometries(surface: PlanetSurface): GlobeGeometries {
   let g = geometryCache.get(surface);
   if (!g) {
     const ground = buildGlobeGeometry(surface);
-    const maxRadius = maxVertexRadius(ground.getAttribute('position').array) + 0.05;
+    const maxRadius = maxVertexRadius(ground.getAttribute('position').array) + 0.05 * WORLD_SCALE;
     const heights = groundHeights(surface) as Float32Array;
     // After the ground: reuses its sampled heights.
     const ocean = buildOceanGeometry(surface);
@@ -154,7 +154,7 @@ function globeMaterials(textures: GroundTextures, radius: number): GlobeMaterial
   }
   let m = byRadius.get(radius);
   if (!m) {
-    const terrain = createTerrainMaterial(textures, radius);
+    const terrain = createTerrainMaterial(textures, radius, { unit: WORLD_SCALE });
     const water = createOceanMaterial();
     const riverWater = createRiverWaterMaterial();
     const lineMat = new LineBasicMaterial({
@@ -189,7 +189,8 @@ function globeMaterials(textures: GroundTextures, radius: number): GlobeMaterial
 /** Grid line opacity by the camera's height above the ground (world units). */
 function setGridOpacity(material: LineBasicMaterial, height: number): void {
   material.opacity =
-    0.1 + 0.22 * (1 - Math.min(1, Math.max(0, (height - 4) / (BASE_PLANET_RADIUS * 1.5))));
+    0.1 +
+    0.22 * (1 - Math.min(1, Math.max(0, (height - 4 * WORLD_SCALE) / (BASE_PLANET_RADIUS * 1.5))));
 }
 
 interface Props {
@@ -207,7 +208,7 @@ export function Globe({ surface, onCellClick, onCellHover }: Props) {
   const R = surface.radius;
   // Everything lies outside the deepest sea floor: the horizon test's occluder.
   const cullers = useMemo(() => {
-    const occluder = R - SEA_SCALE - 0.05;
+    const occluder = R - SEA_SCALE - 0.05 * WORLD_SCALE;
     return [
       new ChunkCuller(ground, layouts[0], occluder),
       // Near the camera the water's vertices move with the waves (see createOceanMaterial):

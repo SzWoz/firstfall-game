@@ -9,7 +9,8 @@ import { valueNoiseGlsl } from '../planet/noiseGlsl';
 
 export const SKY_ZENITH = '#2f5c9e';
 export const SKY_HORIZON = '#a9bfd6';
-/** Fog of the battle view: the margin hills fade out towards the mesh edge. */
+/** Fog of the battle view (field units; BattleView scales it to world units): the margin hills
+ * fade out towards the mesh edge. */
 export const FOG = { color: '#a3b6c9', near: 55, far: 130 };
 
 export type BattleWaterMaterial = MeshStandardMaterial & {

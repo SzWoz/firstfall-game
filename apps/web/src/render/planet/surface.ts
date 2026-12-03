@@ -28,10 +28,18 @@ export const SET_COUNT = 8;
 if (TEXTURE_SETS.length > SET_COUNT) throw new Error('too many ground texture sets');
 
 /**
- * Sea-level globe radius of the smallest planet (grid frequency PLANETGEN.baseFrequency), world
- * units. Cells keep their world size on every planet, so the radius grows with the frequency.
+ * World units per unit the globe's look was tuned in (a planet of radius 20 at frequency 16).
+ * Every world-unit length of the planet view (radius, relief, rivers, water, shader detail,
+ * camera) is a tuned value times this, so raising it makes the cells bigger in the world without
+ * changing their look; models follow through `modelScale(cellSpacing)`.
  */
-export const BASE_PLANET_RADIUS = 20;
+export const WORLD_SCALE = 2;
+
+/**
+ * Sea-level globe radius of the smallest planet (grid frequency PLANETGEN.baseFrequency), world
+ * units (40). Cells keep their world size on every planet, so the radius grows with the frequency.
+ */
+export const BASE_PLANET_RADIUS = 20 * WORLD_SCALE;
 /** Surface mesh subdivision per grid frequency (vertices ~ 10 * (8 f)^2). */
 export const SURFACE_MESH_SCALE = 8;
 
@@ -40,8 +48,8 @@ export function planetRadius(map: Pick<PlanetMap, 'frequency'>): number {
   return (BASE_PLANET_RADIUS * map.frequency) / PLANETGEN.baseFrequency;
 }
 /** World height of elevation 1 (highest peaks) and of elevation -1 (deepest sea floor). */
-export const LAND_SCALE = 1.05;
-export const SEA_SCALE = 0.7;
+export const LAND_SCALE = 1.05 * WORLD_SCALE;
+export const SEA_SCALE = 0.7 * WORLD_SCALE;
 
 export interface SurfaceSample {
   /** Distance from the planet center to the ground. */

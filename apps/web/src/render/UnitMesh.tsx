@@ -1,7 +1,7 @@
 import { UNITS } from '@firstfall/sim/data/units';
 import type { Unit } from '@firstfall/sim/types';
 import { useFrame } from '@react-three/fiber';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Quaternion, Vector3, type Group } from 'three';
 import { useGameStore } from '../store/gameStore';
 import { CLICK_DRAG_TOLERANCE } from './input';
@@ -145,7 +145,11 @@ export function UnitMesh({
   );
 }
 
-/** The anchor group; while a walk plays it glides from the walk's start to `anchor`. */
+/**
+ * The anchor group; while a walk plays it glides from the walk's start to `anchor`. The pose is
+ * written at every commit as well as every frame (never through props), so the squad, which
+ * measures how far it walks, never sees the group jump to the new tile and back.
+ */
 export function MapPlacement({
   anchor,
   scale,
@@ -160,7 +164,7 @@ export function MapPlacement({
   const ref = useRef<Group>(null);
   const move = useRef<{ key: number; start: number }>({ key: -1, start: 0 });
   const tmp = useRef<Anchor>({ position: new Vector3(), quaternion: new Quaternion() });
-  useFrame(() => {
+  const place = () => {
     const g = ref.current;
     if (!g) return;
     const now = performance.now() / 1000;
@@ -180,9 +184,11 @@ export function MapPlacement({
       g.position.copy(anchor.position);
       g.quaternion.copy(anchor.quaternion);
     }
-  });
+  };
+  useLayoutEffect(place);
+  useFrame(place);
   return (
-    <group ref={ref} position={anchor.position} quaternion={anchor.quaternion} scale={scale}>
+    <group ref={ref} scale={scale}>
       {children}
     </group>
   );

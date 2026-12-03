@@ -15,6 +15,8 @@ import {
   BufferAttribute,
   BufferGeometry,
   Color,
+  Matrix4,
+  Ray,
   Vector3,
   type Intersection,
   type Mesh,
@@ -29,6 +31,13 @@ import { SET_COUNT } from '../planet/surface';
 import { ROCK_SET, SAND_SET, SNOW_SET, TERRAIN_SET, TEXTURE_SETS } from '../terrain/looks';
 
 const SQRT3 = Math.sqrt(3);
+/**
+ * World units per field unit. Everything on the battlefield (ground, water, grid, decor,
+ * structures, squads, overlays) is built in field units, where a hex has circumradius 1, and
+ * drawn in one group scaled by this (`BattleView`), so a hex is 2 world units from center to
+ * corner; the camera, fog and sky are in world units.
+ */
+export const BATTLE_HEX_SIZE = 2;
 /** World height of map elevation 1 (also the shader's land scale: rock and snow lines). */
 export const BATTLE_ELEV_SCALE = 4;
 /** Half the side of the ground mesh (world units; the field reaches about 24 from its center). */
@@ -754,6 +763,8 @@ export function knownTerrain(field: BattleField): BattleTerrain | undefined {
 }
 
 const tmpPoint = new Vector3();
+const tmpRay = new Ray();
+const tmpInverse = new Matrix4();
 
 /**
  * Raycast for the ground mesh: marches the ray over the height field (ground or water top) and
@@ -761,12 +772,15 @@ const tmpPoint = new Vector3();
  */
 export function terrainRaycast(t: BattleTerrain): Mesh['raycast'] {
   return function (this: Mesh, raycaster: Raycaster, intersects: Intersection[]) {
+    // March in field units (the mesh's object space, see BATTLE_HEX_SIZE).
+    const scale = this.matrixWorld.getMaxScaleOnAxis();
+    const ray = tmpRay.copy(raycaster.ray).applyMatrix4(tmpInverse.copy(this.matrixWorld).invert());
     const above = (d: number) => {
-      raycaster.ray.at(d, tmpPoint);
+      ray.at(d, tmpPoint);
       return tmpPoint.y - t.top(tmpPoint.x, tmpPoint.z);
     };
-    const far = Math.min(raycaster.far, 600);
-    let d0 = Math.max(raycaster.near, 0);
+    const far = Math.min(raycaster.far / scale, 600);
+    let d0 = Math.max(raycaster.near / scale, 0);
     if (above(d0) < 0) return;
     const step = 0.3;
     for (let d = d0 + step; d <= far; d += step) {
@@ -781,9 +795,10 @@ export function terrainRaycast(t: BattleTerrain): Mesh['raycast'] {
         if (above(mid) >= 0) lo = mid;
         else hi = mid;
       }
-      const point = raycaster.ray.at(hi, new Vector3());
+      const point = ray.at(hi, new Vector3());
       if (Math.abs(point.x) > BATTLE_GROUND_HALF || Math.abs(point.z) > BATTLE_GROUND_HALF) return;
-      intersects.push({ distance: hi, point, object: this });
+      point.applyMatrix4(this.matrixWorld);
+      intersects.push({ distance: raycaster.ray.origin.distanceTo(point), point, object: this });
       return;
     }
   };

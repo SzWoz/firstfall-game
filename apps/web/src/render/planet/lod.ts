@@ -13,6 +13,7 @@
 import { BufferAttribute, type BufferGeometry } from 'three';
 import { getSphereMesh } from '@firstfall/sim/grid';
 import { mortonCode, patchBounds, type ChunkLayout } from './chunks';
+import { WORLD_SCALE } from './surface';
 
 /** Detail levels: triangles 1x, 2x and 4x the mesh's size. */
 const LEVELS = 3;
@@ -179,7 +180,7 @@ export function buildLodLayout(
         }
       }
     }
-    skirtDepth = Math.min(1, skirtDepth * 1.5 + 0.01);
+    skirtDepth = Math.min(WORLD_SCALE, skirtDepth * 1.5 + 0.01 * WORLD_SCALE);
     for (let l = 0; l < LEVELS; l++) {
       for (const p of patches) {
         const tris = (lists[l] as number[][])[p] as number[];

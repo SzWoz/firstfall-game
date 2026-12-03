@@ -50,6 +50,13 @@ export const UNIT_TIME = { value: 0 };
 const BLEND = 0.18;
 /** How fast a squad turns to its facing (per second). */
 const TURN_RATE = 7;
+/**
+ * Slowest stride while a walk clip plays (meters per second): a walk forced on a squad that
+ * stands still still steps.
+ */
+const MIN_WALK_SPEED = 0.4;
+/** A jump longer than this in one frame (meters) is a teleport (a new placement), not a walk. */
+const MAX_STEP = 6;
 
 export interface SquadAnimProps {
   /** The clip to play. */
@@ -133,6 +140,8 @@ const noRaycast = () => {};
 const IDENTITY = new Matrix4();
 const tmpE = new Euler();
 const tmpQ = new Quaternion();
+const tmpP = new Vector3();
+const tmpS = new Vector3();
 
 /** Dev builds: live squads by seed (`unitSeed(id)`), to inspect their clips from the console. */
 export const DEV_SQUADS = new Map<number, SquadInstance>();
@@ -170,6 +179,10 @@ export class SquadInstance {
   private first = true;
   private yaw = 0;
   private last = 0;
+  /** World position of the squad last frame (null before the first frame). */
+  private lastPos: Vector3 | null = null;
+  /** Meters walked over the ground (see `ClipCtx.dist`). */
+  private walked = 0;
   private readonly seed: number;
   /** Dev builds: the clips this squad switched to, in order. */
   readonly history: AnimationId[] = [];
@@ -271,6 +284,15 @@ export class SquadInstance {
     const fade = props.fade ?? 1;
     this.group.position.y = -(1 - fade) * 0.6;
 
+    // Ground covered since the last frame, in figure meters: drives the walk clips' strides.
+    this.group.getWorldPosition(tmpP);
+    this.group.getWorldScale(tmpS);
+    const moved = this.lastPos ? tmpP.distanceTo(this.lastPos) / Math.max(1e-6, tmpS.x) : 0;
+    if (this.lastPos) this.lastPos.copy(tmpP);
+    else this.lastPos = tmpP.clone();
+    if (clip === 'walkMap' || clip === 'walkBattle')
+      this.walked += Math.max(moved > MAX_STEP ? 0 : moved, MIN_WALK_SPEED * dt);
+
     const figs = this.rig.figures;
     const n = figs.length;
     const standing =
@@ -295,7 +317,14 @@ export class SquadInstance {
       if (da !== null && ft < 1.2 && ft >= 0) lastFall = i;
       const p = this.pose.reset();
       this.def.base(p);
-      this.def.clips[figClip](p, { t: Math.max(0, ft), time: now, seed: this.figSeed[i]!, i, n });
+      this.def.clips[figClip](p, {
+        t: Math.max(0, ft),
+        time: now,
+        seed: this.figSeed[i]!,
+        i,
+        n,
+        dist: this.walked / fig.scale,
+      });
       const target = p.v;
       const cs = `${figClip}|${da !== null ? da : ONE_SHOT[figClip] ? clipStart : ''}`;
       const cur = this.cur[i]!;

@@ -28,7 +28,7 @@ import {
   paint,
   standMatrix,
 } from './planet/scatter';
-import type { PlanetSurface } from './planet/surface';
+import { WORLD_SCALE, type PlanetSurface } from './planet/surface';
 
 const TRUNK = '#5a4330';
 
@@ -128,7 +128,7 @@ function buildTrees(surface: PlanetSurface, map: PlanetMap, cities: readonly Cit
         if (dx * dx + dy * dy + dz * dz < clear * clear) continue;
       }
       const spot = groundSpot(surface, dir, tile.cell);
-      if (spot.river || spot.height < 0.01) continue;
+      if (spot.river || spot.height < 0.01 * WORLD_SCALE) continue;
       const size = scale * look.size * (0.75 + 0.55 * h(3));
       const color = new Color().setHSL(
         look.hue[0] + (look.hue[1] - look.hue[0]) * h(4),

@@ -102,19 +102,26 @@ In dev builds, the web store is exposed as `window.__firstfall` (`getState()`, `
 10. **The planet is a globe; the grid is only an overlay.** There are two map views (plus the
     battle view, built the same way: a continuous displaced ground from the field's patches with
     the same texture sets and terrain shader in flat mode, the hex grid draped as lines, clicks
-    raycast the ground and map the hit to the nearest hex):
+    raycast the ground and map the hit to the nearest hex; the field is built in field units, hex
+    circumradius 1, and drawn in one group scaled by `BATTLE_HEX_SIZE` (2) world units, under an
+    OrbitControls camera from a close-up of one squad to the whole field):
     - `SystemView`: the 3D solar system (sun and clickable planets on orbits). Orbit position =
       `orbitPhase + orbitSpeed * turn`, plus a visual-only drift.
     - `PlanetView`: one planet as a continuous, displaced, vertex-colored globe (plus ocean,
       rivers, atmosphere) with the cell grid, territory and highlights draped over it. Custom camera
       rig (`render/planet/cameraController.ts`, no OrbitControls): left drag pans the globe under
       the cursor, right drag turns the heading and tilt around the focus, the wheel zooms (no
-      automatic tilt); a quaternion frame at the focus, so no pole or up-vector flips. Clicks raycast the globe and
+      automatic tilt); a quaternion frame at the focus, so no pole or up-vector flips. It orbits
+      the ground under the focus and keeps clear of the ground under the camera; the closest zoom
+      is about half a cell spacing (a squad fills the view), the farthest 3 planet radii. Clicks raycast the globe and
       map the hit direction to a cell. Only planets with `playable: true` have a `map`.
-      The globe radius is `planetRadius(map)` (20 world units at frequency 16, growing linearly
+      The globe radius is `planetRadius(map)` (40 world units at frequency 16, growing linearly
       with the frequency, so hexes keep their on-screen size) and the ground mesh has
       `8 * frequency` subdivisions; both live on the `PlanetSurface` (`surface.radius`,
-      `surface.meshFrequency`). Use them, not constants, for anything in world units.
+      `surface.meshFrequency`). Use them, not constants, for anything in world units. The
+      look was tuned at radius 20: every other world-unit length of the planet view (relief
+      `LAND_SCALE` / `SEA_SCALE`, rivers, water, shader detail, lifts) is a tuned value times
+      `WORLD_SCALE` (2, `render/planet/surface.ts`); models scale with `modelScale(cellSpacing)`.
       The globe is derived only from tile data (`terrain`, `elevation`) and the river polylines in
       `map.rivers`, plus visual detail noise seeded by `map.detailSeed` (`render/planet/surface.ts`), so editing tiles edits the
       planet. Gameplay never reads the rendered surface.
@@ -544,7 +551,10 @@ downloaded model files). Code lives in `apps/web/src/render/units/`.
   the rifle, stagger when hit and collapse heavily. The squad stands in a loose wedge.
   Crawlers walk an alternating tripod gait with body bob, abdomen lag and stalk bounce, coil
   and lunge with a bite, shudder when hit and flip over to die. Per-figure seeds keep every
-  figure out of sync.
+  figure out of sync. Walk clips take their step phase from `ClipCtx.dist`, the meters the
+  squad has actually moved (measured by `SquadInstance` in world space and divided by the
+  squad's and figure's scale), one cycle per stride length, so feet never slide at any speed or
+  view scale; a map cell is several squad lengths, so map and battle moves are runs.
 - **Driving it** (`UnitSquad` props `state`, `stateKey`, `stateAge`, `duration`, `rest`,
   `hpFrac`, `facing`, `fade`): on the map `UnitMesh` reacts to what it sees change (position →
   `walkMap` while the squad glides to the new tile, `hasAttacked` set → `attackMap`, hp drop →

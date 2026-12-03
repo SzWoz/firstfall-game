@@ -59,6 +59,7 @@ import {
 } from './structures';
 import {
   BATTLE_ELEV_SCALE,
+  BATTLE_HEX_SIZE,
   battleTerrain,
   fieldKey,
   knownTerrain,
@@ -66,6 +67,11 @@ import {
   worldToAxial,
   type BattleTerrain,
 } from './terrain';
+
+/** Closest zoom (world units): a close-up of one squad. */
+const MIN_CAMERA_DISTANCE = 2.2;
+/** Farthest zoom (world units): the whole field. */
+const MAX_CAMERA_DISTANCE = 55 * BATTLE_HEX_SIZE;
 
 /** Area marks of side abilities (planned and during playback). */
 const ABILITY_COLOR: Record<BattleAbilityId, string> = {
@@ -142,7 +148,8 @@ function Ground({
       flat: { latitude: lat },
       detail: 0.32,
       textureScale: 2.2,
-      relief: 0.35,
+      // The field is drawn scaled up (BATTLE_HEX_SIZE): bump strength is per world unit.
+      relief: 0.35 * BATTLE_HEX_SIZE,
       // In-patch lifts (hill domes, ridges) are extra relief, not altitude: rock and snow
       // lines sit higher than on the globe.
       landScale: BATTLE_ELEV_SCALE * 1.6,
@@ -157,7 +164,9 @@ function Ground({
       onClick={(e: ThreeEvent<MouseEvent>) => {
         e.stopPropagation();
         if (e.delta > CLICK_DRAG_TOLERANCE) return;
-        const id = cellIdOf(terrain.field, worldToAxial(e.point.x, e.point.z));
+        // The hit in field units (the field group is scaled by BATTLE_HEX_SIZE).
+        const p = e.object.worldToLocal(e.point.clone());
+        const id = cellIdOf(terrain.field, worldToAxial(p.x, p.z));
         if (id !== undefined) onCell(id);
       }}
     />
@@ -183,7 +192,7 @@ function Sky() {
   useEffect(() => () => material.dispose(), [material]);
   return (
     <mesh material={material} raycast={noRaycast} frustumCulled={false} renderOrder={-1}>
-      <sphereGeometry args={[400, 32, 16]} />
+      <sphereGeometry args={[400 * BATTLE_HEX_SIZE, 32, 16]} />
     </mesh>
   );
 }
@@ -694,76 +703,86 @@ export function BattleView() {
   );
   if (!shown || !terrain) return null;
   const sample = playing && playback && elapsed !== null ? samplePlayback(playback, elapsed) : null;
-  const ground = terrain.cellTop(shown.field.patches[0]?.center ?? 0);
+  // Ground height at the field's center, in world units.
+  const ground = terrain.cellTop(shown.field.patches[0]?.center ?? 0) * BATTLE_HEX_SIZE;
+  const H = BATTLE_HEX_SIZE;
 
   return (
     <>
       <PerspectiveCamera
         key={`cam-${shown.id}`}
         makeDefault
-        position={[0, ground + 30, 20]}
+        position={[0, ground + 15 * H, 12 * H]}
         fov={45}
         near={0.1}
-        far={900}
+        far={900 * H}
       />
       <color attach="background" args={[FOG.color]} />
-      <fog attach="fog" args={[FOG.color, FOG.near, FOG.far]} />
+      <fog attach="fog" args={[FOG.color, FOG.near * H, FOG.far * H]} />
       <Sky />
       <ambientLight intensity={0.12} />
       <hemisphereLight args={['#bcd4ff', '#2a2118', 0.7]} />
-      <directionalLight position={[-40, 45, 18]} intensity={3} color="#fff4e0" />
+      <directionalLight position={[-40 * H, 45 * H, 18 * H]} intensity={3} color="#fff4e0" />
       <ModelClock />
       <OrbitControls
         key={`orbit-${shown.id}`}
         makeDefault
         target={[0, ground, 0]}
-        maxPolarAngle={1.32}
-        minDistance={4}
-        maxDistance={55}
+        maxPolarAngle={1.36}
+        minDistance={MIN_CAMERA_DISTANCE}
+        maxDistance={MAX_CAMERA_DISTANCE}
+        zoomSpeed={3}
+        panSpeed={1.2}
+        zoomToCursor
+        enableDamping
+        dampingFactor={0.15}
       />
-      <Suspense fallback={null}>
-        <Ground terrain={terrain} onCell={clickCell} />
-        <Decor terrain={terrain} />
-      </Suspense>
-      <Water terrain={terrain} />
-      <lineSegments
-        geometry={terrain.lines}
-        material={GRID_MATERIAL}
-        raycast={noRaycast}
-        renderOrder={2}
-      />
-      <StructureModels models={models} />
-      <HexMarks battle={shown} cells={turretCells} color="#f97316" opacity={0.08} />
-      {(shown.field.traits ?? [])
-        .filter((t) => t.kind === 'turret')
-        .map((t) => (
-          <Turret key={t.id} pos={cellPosition(shown.field, t.cell)} />
-        ))}
-      {sample ? (
-        <PlaybackLayer battle={shown} figures={sample.figures} sample={sample} />
-      ) : live ? (
-        <PlanningLayer battle={live} />
-      ) : (
-        <PlaybackLayer
-          battle={shown}
-          figures={shown.units.map((u) => ({
-            id: u.id,
-            owner: u.owner,
-            type: u.type,
-            pos: cellPosition(shown.field, u.cell),
-            hp: u.hp,
-            alpha: 1,
-          }))}
-          sample={{
-            round: undefined,
-            tick: 0,
-            figures: [],
-            tracers: [],
-            structures: shown.structures.map((s) => ({ id: s.id, hp: s.hp, alpha: 1 })),
-            abilities: [],
-          }}
+      {/* The field, in field units (hex circumradius 1). */}
+      <group scale={H}>
+        <Suspense fallback={null}>
+          <Ground terrain={terrain} onCell={clickCell} />
+          <Decor terrain={terrain} />
+        </Suspense>
+        <Water terrain={terrain} />
+        <lineSegments
+          geometry={terrain.lines}
+          material={GRID_MATERIAL}
+          raycast={noRaycast}
+          renderOrder={2}
         />
-      )}
+        <StructureModels models={models} />
+        <HexMarks battle={shown} cells={turretCells} color="#f97316" opacity={0.08} />
+        {(shown.field.traits ?? [])
+          .filter((t) => t.kind === 'turret')
+          .map((t) => (
+            <Turret key={t.id} pos={cellPosition(shown.field, t.cell)} />
+          ))}
+        {sample ? (
+          <PlaybackLayer battle={shown} figures={sample.figures} sample={sample} />
+        ) : live ? (
+          <PlanningLayer battle={live} />
+        ) : (
+          <PlaybackLayer
+            battle={shown}
+            figures={shown.units.map((u) => ({
+              id: u.id,
+              owner: u.owner,
+              type: u.type,
+              pos: cellPosition(shown.field, u.cell),
+              hp: u.hp,
+              alpha: 1,
+            }))}
+            sample={{
+              round: undefined,
+              tick: 0,
+              figures: [],
+              tracers: [],
+              structures: shown.structures.map((s) => ({ id: s.id, hp: s.hp, alpha: 1 })),
+              abilities: [],
+            }}
+          />
+        )}
+      </group>
     </>
   );
 }

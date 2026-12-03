@@ -30,6 +30,7 @@ import {
   BASE_PLANET_RADIUS,
   createSurface,
   planetRadius,
+  WORLD_SCALE,
   type PlanetSurface,
 } from './planet/surface';
 import { Features } from './Features';
@@ -152,6 +153,10 @@ function HoverRing({
 /** Camera-to-focus distance in the district view, in cell spacings (the hex fills the view). */
 const DISTRICT_ZOOM = 2.6;
 
+/** Bounds of the planet camera's near plane (world units). */
+const NEAR_MIN = 0.01 * WORLD_SCALE;
+const NEAR_MAX = 0.5 * WORLD_SCALE;
+
 const SUN_OFFSET = new Vector3(-70, 45, 15).divideScalar(BASE_PLANET_RADIUS);
 
 /**
@@ -159,11 +164,16 @@ const SUN_OFFSET = new Vector3(-70, 45, 15).divideScalar(BASE_PLANET_RADIUS);
  * the cursor, right drag turns and tilts around the focus, the wheel zooms. Starts centered on
  * the focus cell (the city), north up.
  */
-function CameraRig({ focus, cellSpacing }: { focus: CellId | undefined; cellSpacing: number }) {
+function CameraRig({ focus, surface }: { focus: CellId | undefined; surface: PlanetSurface }) {
+  const cellSpacing = surface.cellSpacing;
   const camera = useThree((s) => s.camera) as PerspectiveCamera;
   const dom = useThree((s) => s.gl.domElement);
   const controller = useMemo(() => new GlobeCameraController(camera, dom), [camera, dom]);
   useEffect(() => controller.attach(), [controller]);
+  useEffect(
+    () => controller.setGround((d) => surface.topRadius(d.x, d.y, d.z) - surface.radius),
+    [controller, surface],
+  );
   const sun = useRef<DirectionalLight>(null);
   const map = useGameStore(
     (s) => s.game?.system.planets.find((p) => p.id === s.activePlanetId)?.map,
@@ -174,8 +184,8 @@ function CameraRig({ focus, cellSpacing }: { focus: CellId | undefined; cellSpac
   useEffect(() => {
     if (frequency === undefined) return;
     const [x, y, z] = focus !== undefined ? cellCenter(getGrid(frequency), focus) : [0, 0, 1];
-    controller.reset(new Vector3(x, y, z), R);
-  }, [controller, focus, frequency, R]);
+    controller.reset(new Vector3(x, y, z), R, cellSpacing);
+  }, [controller, focus, frequency, R, cellSpacing]);
 
   // Opening a district flies in close to its hex; leaving it zooms back out to where we were.
   const districtAt = useGameStore((s) => s.districtView?.at);
@@ -196,6 +206,14 @@ function CameraRig({ focus, cellSpacing }: { focus: CellId | undefined; cellSpac
 
   useFrame(({ camera }, dt) => {
     controller.update(dt);
+    // Near plane by the height above the ground: close-ups of squads don't clip, and depth
+    // precision stays good from orbit.
+    const pc = camera as PerspectiveCamera;
+    const near = Math.min(NEAR_MAX, Math.max(NEAR_MIN, 0.12 * controller.heightAboveGround));
+    if (Math.abs(pc.near - near) > 0.05 * near) {
+      pc.near = near;
+      pc.updateProjectionMatrix();
+    }
     // The sun follows the camera from above-left so the visible side is always lit.
     const s = sun.current;
     if (s)
@@ -285,12 +303,26 @@ export function PlanetView() {
     <>
       <AdaptiveResolution />
       <ShaderWarmup view="planet" extra={MODEL_WARMUP} />
-      <DefaultCamera makeDefault position={[0, 0, 42]} fov={45} near={0.1} far={2000} />
+      <DefaultCamera
+        makeDefault
+        position={[0, 0, 42 * WORLD_SCALE]}
+        fov={45}
+        near={0.1 * WORLD_SCALE}
+        far={1000 * WORLD_SCALE}
+      />
       <color attach="background" args={['#02040a']} />
-      <Stars radius={400} depth={80} count={6000} factor={6} saturation={0.2} fade speed={0.3} />
+      <Stars
+        radius={400 * WORLD_SCALE}
+        depth={80 * WORLD_SCALE}
+        count={6000}
+        factor={6 * WORLD_SCALE}
+        saturation={0.2}
+        fade
+        speed={0.3}
+      />
       <ambientLight intensity={0.08} />
       <hemisphereLight args={['#bcd4ff', '#2a2118', 0.25]} />
-      <CameraRig focus={focusCity?.pos} cellSpacing={surface.cellSpacing} />
+      <CameraRig focus={focusCity?.pos} surface={surface} />
 
       <Suspense fallback={null}>
         <Globe surface={surface} onCellClick={clickTile} onCellHover={onCellHover} />

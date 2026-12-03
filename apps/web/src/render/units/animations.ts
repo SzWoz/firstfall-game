@@ -101,6 +101,12 @@ export interface ClipCtx {
   /** Figure index within the squad (0 = the leader / the biggest) and the squad size. */
   i: number;
   n: number;
+  /**
+   * Meters the squad has moved over the ground while walking, divided by the figure's size:
+   * walk clips take their step phase from it (one cycle per stride length), so the feet stay
+   * planted at any ground speed and view scale.
+   */
+  dist: number;
 }
 
 export type Clip<R extends string = string> = (p: Pose<R>, c: ClipCtx) => void;

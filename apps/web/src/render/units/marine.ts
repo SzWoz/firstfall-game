@@ -1832,10 +1832,13 @@ function stance(
   legIK(p, 1, r[0], r[1], drop, pitch, toes[1]);
 }
 
-/** One foot over a step cycle (phase `ph`): planted and sliding back, then lifted forward. */
-function footCycle(ph: number, step: number, lift: number): [number, number, number] {
+/**
+ * One foot over a step cycle (phase `ph`): planted and sliding back by `step` over the stance
+ * share `st` of the cycle, then lifted forward. Below 0.5 both feet are off the ground for a
+ * moment (a run). The body covers `step / st` per cycle.
+ */
+function footCycle(ph: number, step: number, lift: number, st = 0.6): [number, number, number] {
   const u = (((ph / (2 * PI)) % 1) + 1) % 1;
-  const st = 0.6;
   if (u < st) {
     const k = u / st;
     const off = ramp(k, 0.75, 1);
@@ -1851,9 +1854,18 @@ function footCycle(ph: number, step: number, lift: number): [number, number, num
  * A walking stride at phase `ph`: feet on proper step cycles (solved per leg), hips bobbing low
  * at double support, pelvis turning with the leading leg, torso and arms countering it.
  */
-function stride(p: P, ph: number, step: number, lift: number, drop = 0.02, bobK = 1, swayK = 1) {
-  const [lz, ly, lt] = footCycle(ph, step, lift);
-  const [rz, ry, rt] = footCycle(ph + PI, step, lift);
+function stride(
+  p: P,
+  ph: number,
+  step: number,
+  lift: number,
+  drop = 0.02,
+  bobK = 1,
+  swayK = 1,
+  st = 0.6,
+) {
+  const [lz, ly, lt] = footCycle(ph, step, lift, st);
+  const [rz, ry, rt] = footCycle(ph + PI, step, lift, st);
   const bob = 0.022 * bobK * (0.5 + 0.5 * Math.cos(2 * ph));
   const yaw = 0.11 * Math.cos(ph);
   stance(p, drop + bob, [lz, ly], [rz, ry], 0, [lt, rt]);
@@ -1968,10 +1980,21 @@ const idle = clip((p, c) => {
   aim(p, 0.75 * envelope(cyc * 9, 0.5, 2.6));
 }, 1);
 
+/**
+ * Map move: a cell is several meters for the squad, so it covers it at a steady run. The step
+ * phase follows the ground covered (`c.dist`), one cycle per `MAP_STEP / MAP_STANCE` meters, so
+ * the planted feet never slide whatever the speed.
+ */
+const MAP_STEP = 0.78;
+const MAP_STANCE = 0.4;
+/** Battle advance: a crouched combat run, rifle shouldered. */
+const BATTLE_STEP = 0.74;
+const BATTLE_STANCE = 0.42;
+
 const walkMap = clip((p, c) => {
-  // Patrol walk: rifle at low ready, eyes moving, the spacing to the others breathing a little.
-  const ph = c.time * 2 * PI * 1.6 + c.seed * 1.9;
-  stride(p, ph, 0.5, 0.11, 0.05, 0.7, 0.8);
+  // Patrol run: rifle at low ready, eyes moving, the spacing to the others breathing a little.
+  const ph = (2 * PI * c.dist * MAP_STANCE) / MAP_STEP + c.seed * 1.9;
+  stride(p, ph, MAP_STEP, 0.15, 0.17, 0.9, 0.8, MAP_STANCE);
   p.addRot('torso', 0.1).addRot('head', -0.08, 0.3 * wobble(c.time * 0.3, c.seed));
   aim(p, 0.3);
   p.addRot('armR', 0.02 * Math.sin(2 * ph - 0.5)).addRot('foreR', 0.02 * Math.sin(2 * ph - 0.9));
@@ -1986,8 +2009,8 @@ const walkMap = clip((p, c) => {
 const walkBattle = clip((p, c) => {
   // Tactical advance: crouched, rifle shouldered and on target, short rolling heel-to-toe
   // steps with no bob, the torso steady over the hips.
-  const ph = c.time * 2 * PI * 1.8 + c.seed * 1.3;
-  stride(p, ph, 0.34, 0.075, 0.14, 0.12, 0);
+  const ph = (2 * PI * c.dist * BATTLE_STANCE) / BATTLE_STEP + c.seed * 1.3;
+  stride(p, ph, BATTLE_STEP, 0.12, 0.2, 0.25, 0, BATTLE_STANCE);
   p.addRot('torso', 0.1).addRot('head', -0.06).addRot('gun', -0.06);
   aim(p, 1);
 }, 0.12);

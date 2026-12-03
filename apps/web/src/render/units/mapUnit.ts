@@ -14,9 +14,12 @@ export interface MapUnitPlacement {
   size: number;
 }
 
-/** Seconds a squad takes to walk `cells` map cells. */
+/**
+ * Seconds a squad takes to walk `cells` map cells (a cell is several squad lengths, so this is
+ * a run; the walk clips take their stride from the ground covered).
+ */
 export function walkSeconds(cells: number): number {
-  return Math.min(2.4, 0.3 + 0.55 * cells);
+  return Math.min(2.8, 0.45 + 0.75 * cells);
 }
 
 const tmpQ = new Quaternion();

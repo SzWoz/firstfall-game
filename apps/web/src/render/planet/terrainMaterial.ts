@@ -37,6 +37,7 @@ const NOISE_GLSL = /* glsl */ `
   uniform float uDetail;
   uniform float uTexScale;
   uniform float uRelief;
+  uniform float uUnit;
   uniform float uLatitude;
 
   ${valueNoiseGlsl('ff')}
@@ -122,6 +123,12 @@ export interface TerrainMaterialOptions {
   relief?: number;
   /** World height of elevation 1 (rock and snow lines; default LAND_SCALE). */
   landScale?: number;
+  /**
+   * World units per unit the detail, texture and relief settings were tuned in (default 1):
+   * noise and texture frequencies are divided by it, relief and height thresholds multiplied,
+   * so a ground built at a bigger scale looks the same.
+   */
+  unit?: number;
 }
 
 /**
@@ -151,9 +158,11 @@ export function createTerrainMaterial(
     shader.uniforms.uSetNormal = { value: pad(TEXTURE_SETS.map((set) => set.normalScale)) };
     shader.uniforms.uSetTint = { value: tints };
     shader.uniforms.uLayerExposure = { value: TEXTURE_LAYERS.map((l) => l.exposure) };
-    shader.uniforms.uDetail = { value: opts.detail ?? 1 };
-    shader.uniforms.uTexScale = { value: opts.textureScale ?? 1 };
-    shader.uniforms.uRelief = { value: opts.relief ?? 1 };
+    const unit = opts.unit ?? 1;
+    shader.uniforms.uDetail = { value: (opts.detail ?? 1) / unit };
+    shader.uniforms.uTexScale = { value: (opts.textureScale ?? 1) / unit };
+    shader.uniforms.uRelief = { value: (opts.relief ?? 1) * unit };
+    shader.uniforms.uUnit = { value: unit };
     shader.uniforms.uLatitude = { value: opts.flat?.latitude ?? 0 };
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -204,7 +213,7 @@ export function createTerrainMaterial(
         vec3 ffCol = diffuseColor.rgb;
         vec3 ffObjN = normalize(vObjNormal);
         // The sea floor below this keeps its vertex color: no textures or noise there.
-        if (ffH > -0.05) {
+        if (ffH > -0.05 * uUnit) {
           float ffN1 = ffFbm(ffQ * 1.3);
           float ffN2 = ffFbm(ffQ * 6.0);
           float ffW[${SET_COUNT}] = float[${SET_COUNT}](
@@ -250,7 +259,7 @@ export function createTerrainMaterial(
               albedo += w * c;
               bend += w * uSetNormal[i] * (n - ffObjN);
             }
-            float texMix = smoothstep(-0.05, 0.01, ffH);
+            float texMix = smoothstep(-0.05 * uUnit, 0.01 * uUnit, ffH);
             // Large-scale brightness variation hides texture repeats from orbit.
             albedo *= 0.85 + 0.3 * ffN1;
             // Damp riverbanks: a narrow, slightly darker and greener band.

@@ -6,10 +6,10 @@
  */
 import { Matrix4, Ray, Vector3, type Intersection, type Object3D, type Raycaster } from 'three';
 import type { CellId } from '@firstfall/sim/grid';
-import type { PlanetSurface } from './surface';
+import { WORLD_SCALE, type PlanetSurface } from './surface';
 
 /** Smallest march step (world units); bisection refines the crossing afterwards. */
-const MIN_STEP = 0.01;
+const MIN_STEP = 0.01 * WORLD_SCALE;
 const BISECT = 12;
 
 /**

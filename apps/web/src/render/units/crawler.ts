@@ -52,6 +52,11 @@ const LEGS: [number, number, number][] = [
   [1, -0.0, 0.0],
   [1, -0.15, -0.5],
 ];
+/**
+ * Fore-aft lever of a leg turning at the hip (meters): the foot's horizontal reach from the hip
+ * (thigh and shin, see `legs`) times the mean cosine of the legs' fore / aft turn.
+ */
+const LEG_REACH = 0.42 * 0.92;
 /** Tripod gait: left front, right middle and left rear step together, then the others. */
 const TRIPOD_A = new Set([0, 4, 2]);
 
@@ -349,7 +354,11 @@ function headParts(f: FigureBuilder<R>, s: Scheme, left: boolean) {
           blink: { mode: 'pulse', speed: 0.8, phase: i * 0.15 },
         });
     // The gullet glowing between the jaw halves.
-    b.sphere('lights', s.glow, 0.04, { at: [0, -0.01, 0.15], seg: 8, blink: { mode: 'flicker', speed: 0.3 } });
+    b.sphere('lights', s.glow, 0.04, {
+      at: [0, -0.01, 0.15],
+      seg: 8,
+      blink: { mode: 'flicker', speed: 0.3 },
+    });
   });
   for (const [role, sx] of [
     ['jawL', -1],
@@ -386,7 +395,11 @@ function headParts(f: FigureBuilder<R>, s: Scheme, left: boolean) {
         g.plate('glass', s.membrane, [[0, 0] as [number, number], ...tips], 0.005);
         tips.forEach(([x, y]) => {
           g.strut('body', s.bone, [0, 0, 0], [x, y, 0], 0.01, { round: true });
-          g.cone('body', s.bone, 0.006, 0.03, { at: [x, y, 0], rot: [0, 0, Math.atan2(-x, y)], seg: 4 });
+          g.cone('body', s.bone, 0.006, 0.03, {
+            at: [x, y, 0],
+            rot: [0, 0, Math.atan2(-x, y)],
+            seg: 4,
+          });
         });
         g.strip(s.glow, [0.02, 0, 0.003], [0.11, 0.0, 0.003], 0.004);
       });
@@ -432,9 +445,16 @@ function headParts(f: FigureBuilder<R>, s: Scheme, left: boolean) {
         { seg: 8 },
       );
       const tip = pts[pts.length - 1]!;
-      b.sphere('lights', s.glow, 0.022 * k, { at: tip, seg: 8, blink: { mode: 'pulse', speed: 0.6 } });
+      b.sphere('lights', s.glow, 0.022 * k, {
+        at: tip,
+        seg: 8,
+        blink: { mode: 'pulse', speed: 0.6 },
+      });
       b.sphere('glass', s.membrane, 0.034 * k, { at: tip, seg: 10 });
-      b.torus('body', s.chitin, 0.02 * k, 0.006, { at: [tip[0], tip[1] - 0.02 * k, tip[2]], seg: 8 });
+      b.torus('body', s.chitin, 0.02 * k, 0.006, {
+        at: [tip[0], tip[1] - 0.02 * k, tip[2]],
+        seg: 8,
+      });
     });
 }
 
@@ -541,7 +561,11 @@ function legs(f: FigureBuilder<R>, s: Scheme, fins: boolean) {
             ],
             { seg: 10, hint: [0, 0, 1] },
           );
-        b.cone('body', s.bone, 0.016, 0.09, { at: [x(0.13), 0.12, 0], rot: [0, 0, -0.7 * sx], seg: 4 });
+        b.cone('body', s.bone, 0.016, 0.09, {
+          at: [x(0.13), 0.12, 0],
+          rot: [0, 0, -0.7 * sx],
+          seg: 4,
+        });
       },
       { rot: [0, -sx * yaw, 0] },
     );
@@ -616,7 +640,11 @@ function legs(f: FigureBuilder<R>, s: Scheme, fins: boolean) {
         ],
         { seg: 7, hint: [0, 0, 1] },
       );
-      b.cone('body', s.bone, 0.008, 0.045, { at: [x(0.02), -0.06, 0], rot: [0, 0, 1.4 * sx], seg: 4 });
+      b.cone('body', s.bone, 0.008, 0.045, {
+        at: [x(0.02), -0.06, 0],
+        rot: [0, 0, 1.4 * sx],
+        seg: 4,
+      });
     });
   });
 }
@@ -655,7 +683,12 @@ function gait(p: P, ph: number, amp: number, lift: number) {
   });
   p.addOff('body', 0, 0.012 * Math.cos(2 * ph), 0)
     .addRot('body', 0.02 * Math.sin(2 * ph), 0.05 * Math.sin(ph), 0.04 * Math.sin(ph))
-    .addRot('abdomen', 0.04 * Math.sin(2 * ph - 0.9), -0.1 * Math.sin(ph - 0.7), -0.05 * Math.sin(ph - 0.7))
+    .addRot(
+      'abdomen',
+      0.04 * Math.sin(2 * ph - 0.9),
+      -0.1 * Math.sin(ph - 0.7),
+      -0.05 * Math.sin(ph - 0.7),
+    )
     .addRot('head', -0.02 * Math.sin(2 * ph), -0.06 * Math.sin(ph), 0)
     .addRot('stalkL', 0.12 * Math.sin(2 * ph - 1.2), 0, 0.05 * Math.sin(ph))
     .addRot('stalkR', 0.12 * Math.sin(2 * ph - 1.5), 0, 0.05 * Math.sin(ph + 1));
@@ -680,8 +713,17 @@ function crouch(p: P, k: number) {
 
 /** The sensory stalks scanning on their own (each at its own pace). */
 function stalks(p: P, c: ClipCtx, k = 1) {
-  p.addRot('stalkL', 0.25 * k * wobble(c.time * 0.7, c.seed + 1), 0, 0.3 * k * wobble(c.time * 0.5, c.seed + 2))
-    .addRot('stalkR', 0.25 * k * wobble(c.time * 0.8, c.seed + 4), 0, 0.3 * k * wobble(c.time * 0.6, c.seed + 6));
+  p.addRot(
+    'stalkL',
+    0.25 * k * wobble(c.time * 0.7, c.seed + 1),
+    0,
+    0.3 * k * wobble(c.time * 0.5, c.seed + 2),
+  ).addRot(
+    'stalkR',
+    0.25 * k * wobble(c.time * 0.8, c.seed + 4),
+    0,
+    0.3 * k * wobble(c.time * 0.6, c.seed + 6),
+  );
 }
 
 function breathe(p: P, c: ClipCtx, k = 1) {
@@ -705,7 +747,12 @@ function clip(fn: (p: P, c: ClipCtx) => void) {
 const idle = clip((p, c) => {
   breathe(p, c);
   stalks(p, c);
-  p.addRot('head', 0.1 * wobble(c.time * 0.5, c.seed + 2), 0.3 * wobble(c.time * 0.35, c.seed), 0.15 * wobble(c.time * 0.3, c.seed + 9))
+  p.addRot(
+    'head',
+    0.1 * wobble(c.time * 0.5, c.seed + 2),
+    0.3 * wobble(c.time * 0.35, c.seed),
+    0.15 * wobble(c.time * 0.3, c.seed + 9),
+  )
     .addRot('clawL', 0.08 * Math.sin(c.time * 0.8 + c.seed * 3))
     .addRot('clawR', 0.08 * Math.sin(c.time * 0.8 + c.seed * 3 + 1.2))
     .addRot('hookL', 0.1 * Math.max(0, Math.sin(c.time * 1.9 + c.seed * 8)))
@@ -720,16 +767,26 @@ const idle = clip((p, c) => {
   p.addRot(hip, 0, -sx * 0.12 * tap, sx * 0.3 * tap).addRot(knee, 0, 0, -sx * 0.3 * tap);
 });
 
+/**
+ * Ground covered per gait cycle by a leg swinging `amp` radians at the hip (meters, figure size
+ * 1): each tripod pushes the body over 2 * amp * reach during its half cycle.
+ */
+const gaitCycle = (amp: number) => 4 * amp * LEG_REACH;
+
+const MAP_AMP = 0.5;
+const BATTLE_AMP = 0.58;
+
 const walkMap = clip((p, c) => {
-  gait(p, c.time * 2 * PI * 2.3 + c.seed * 2, 0.32, 0.42);
+  // The step phase follows the ground covered, so the planted feet never slide.
+  gait(p, (2 * PI * c.dist) / gaitCycle(MAP_AMP) + c.seed * 2, MAP_AMP, 0.48);
   p.addRot('clawL', -0.12).addRot('clawR', -0.12);
   jaws(p, c, 0.05);
   breathe(p, c, 0.5);
 });
 
 const walkBattle = clip((p, c) => {
-  const ph = c.time * 2 * PI * 3.4 + c.seed * 2;
-  gait(p, ph, 0.4, 0.5);
+  const ph = (2 * PI * c.dist) / gaitCycle(BATTLE_AMP) + c.seed * 2;
+  gait(p, ph, BATTLE_AMP, 0.55);
   crouch(p, 0.25);
   p.addOff('body', 0, -0.06, 0)
     .addRot('body', 0.1)
