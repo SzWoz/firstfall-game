@@ -16,7 +16,9 @@ spread to the other worlds of the system.
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-4169E1?style=for-the-badge&logo=postgresql&logoColor=white)
 ![Docker](https://img.shields.io/badge/Docker-2496ED?style=for-the-badge&logo=docker&logoColor=white)
 
-![Main menu](docs/images/menu.jpg)
+<a href="docs/media/firstfall-trailer.mp4"><img src="docs/media/firstfall.webp" alt="Firstfall gameplay" width="720" /></a>
+
+**[▶ Watch the trailer](docs/media/firstfall-trailer.mp4)**
 
 </div>
 
