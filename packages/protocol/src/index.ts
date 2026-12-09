@@ -6,7 +6,6 @@ import type { GameAction } from '@firstfall/sim/actions';
 import { BALANCE } from '@firstfall/sim/data/balance';
 import { BUILDING_IDS } from '@firstfall/sim/data/buildings';
 import { DISTRICT_IDS } from '@firstfall/sim/data/districts';
-import { UPGRADE_IDS } from '@firstfall/sim/data/upgrades';
 import { UNITS } from '@firstfall/sim/data/units';
 import {
   BATTLE_STANCES,
@@ -22,16 +21,38 @@ import type {
   BuildingId,
   DistrictId,
   GameState,
+  QueueOrder,
+  QueueSite,
   UnitTypeId,
-  UpgradeId,
 } from '@firstfall/sim/types';
 import { z } from 'zod';
 
 const UNIT_TYPE_IDS = Object.keys(UNITS) as [UnitTypeId, ...UnitTypeId[]];
 const id = z.string().min(1).max(64);
+const queueIndex = z.number().int().min(0).max(BALANCE.queueMax);
 
 /** A CellId on a planet's geodesic grid (range-checked against the map by the sim). */
 export const CellIdSchema = z.number().int().min(0).max(1_000_000);
+
+/** A city (by id) or a district (by planet and cell) with a production queue. */
+export const QueueSiteSchema: z.ZodType<QueueSite> = z.union([
+  z.object({ cityId: id }),
+  z.object({ planetId: id, at: CellIdSchema }),
+]);
+
+export const QueueOrderSchema: z.ZodType<QueueOrder> = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('building'),
+    building: z.enum(BUILDING_IDS as [BuildingId, ...BuildingId[]]),
+  }),
+  z.object({ kind: z.literal('unit'), unit: z.enum(UNIT_TYPE_IDS) }),
+  z.object({
+    kind: z.literal('district'),
+    district: z.enum(DISTRICT_IDS as [DistrictId, ...DistrictId[]]),
+    at: CellIdSchema,
+  }),
+  z.object({ kind: z.literal('level') }),
+]);
 
 /** The units of one army (at most `BALANCE.armySize`, no duplicates). */
 const unitIds = z
@@ -75,28 +96,14 @@ const battleAbilities = z
   .refine((a) => new Set(a.map((x) => x.source)).size === a.length, 'duplicate ability source');
 
 export const GameActionSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('enqueue'), site: QueueSiteSchema, order: QueueOrderSchema }),
+  z.object({ type: z.literal('dequeue'), site: QueueSiteSchema, index: queueIndex }),
   z.object({
-    type: z.literal('buildDistrict'),
-    planetId: id,
-    at: CellIdSchema,
-    district: z.enum(DISTRICT_IDS as [DistrictId, ...DistrictId[]]),
+    type: z.literal('moveQueueItem'),
+    site: QueueSiteSchema,
+    from: queueIndex,
+    to: queueIndex,
   }),
-  z.object({
-    type: z.literal('buildBuilding'),
-    planetId: id,
-    at: CellIdSchema,
-    slot: z.number().int().min(0).max(15),
-    building: z.enum(BUILDING_IDS as [BuildingId, ...BuildingId[]]),
-  }),
-  z.object({ type: z.literal('upgradeDistrict'), planetId: id, at: CellIdSchema }),
-  z.object({
-    type: z.literal('buildUpgrade'),
-    planetId: id,
-    at: CellIdSchema,
-    slot: z.number().int().min(0).max(15),
-    upgrade: z.enum(UPGRADE_IDS as [UpgradeId, ...UpgradeId[]]),
-  }),
-  z.object({ type: z.literal('trainUnit'), cityId: id, unit: z.enum(UNIT_TYPE_IDS) }),
   z.object({ type: z.literal('moveUnits'), unitIds: unitIds, to: CellIdSchema }),
   z.object({ type: z.literal('attack'), unitIds: unitIds, target: CellIdSchema }),
   z.object({

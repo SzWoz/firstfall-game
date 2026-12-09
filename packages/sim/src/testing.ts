@@ -7,8 +7,19 @@ import {
   getGrid,
   type CellId,
 } from './grid';
-import type { GameState, Resources, TerrainId, Tile, Unit, UnitTypeId } from './types';
+import type {
+  BuildingId,
+  DistrictId,
+  GameState,
+  PlanetMap,
+  Resources,
+  TerrainId,
+  Tile,
+  Unit,
+  UnitTypeId,
+} from './types';
 import { UNITS } from './data/units';
+import { markCityCells, newCity } from './city';
 
 export const TEST_PLANET = 'planet-test';
 export const TEST_CITY = 'city-1';
@@ -24,9 +35,17 @@ export function makeTestState(opts: { frequency?: number; seed?: number } = {}):
     tiles.push({ cell, terrain: 'plains', elevation: 0.1 });
   }
   const cityPos = cellAtDirection(grid, 0.3, 0.05, 1);
-  (tiles[cityPos] as Tile).ownerCityId = TEST_CITY;
+  const map: PlanetMap = { frequency, detailSeed: 1, tiles, rivers: [] };
+  const city = newCity(map, TEST_CITY, 'Testopolis', TEST_PLANET, cityPos, {
+    food: 50,
+    materials: 100,
+    energy: 50,
+    ore: 0,
+    alloys: 0,
+  });
+  markCityCells(map, city);
   return {
-    version: 4,
+    version: 5,
     seed: 'test',
     rngState: opts.seed ?? 1234,
     turn: 1,
@@ -44,20 +63,12 @@ export function makeTestState(opts: { frequency?: number; seed?: number } = {}):
           radius: 1,
           color: '#0f0',
           playable: true,
-          map: { frequency, detailSeed: 1, tiles, rivers: [] },
+          map,
         },
       ],
     },
     startPlanetId: TEST_PLANET,
-    cities: [
-      {
-        id: TEST_CITY,
-        name: 'Testopolis',
-        planetId: TEST_PLANET,
-        pos: cityPos,
-        stock: { food: 50, materials: 100, energy: 50, ore: 0, alloys: 0 },
-      },
-    ],
+    cities: [city],
     units: {},
     nextId: 1,
     milestones: { firstNestDestroyed: false },
@@ -160,4 +171,34 @@ export function stockOf(state: GameState, cityId = TEST_CITY): Resources {
 export function setStock(state: GameState, stock: Partial<Resources>, cityId = TEST_CITY): void {
   const s = stockOf(state, cityId);
   for (const k of Object.keys(s) as (keyof Resources)[]) s[k] = stock[k] ?? 0;
+}
+
+/** A cell of the test city's first border ring (distance 2 from the center), by index. */
+export function borderCell(state: GameState, i = 0): CellId {
+  const city = state.cities[0];
+  if (!city) throw new Error('borderCell: no city');
+  const c = city.border[i];
+  if (c === undefined) throw new Error(`borderCell: no border cell ${i}`);
+  return c;
+}
+
+/**
+ * Puts a finished district of the test city on `at` (bypassing the queue), with `buildings`
+ * and `level`. The cell is added to the city's border if it isn't in it.
+ */
+export function placeDistrict(
+  state: GameState,
+  at: CellId,
+  district: DistrictId,
+  opts: { buildings?: BuildingId[]; level?: number; cityId?: string } = {},
+): Tile {
+  const city = state.cities.find((c) => c.id === (opts.cityId ?? TEST_CITY));
+  if (!city) throw new Error('placeDistrict: no city');
+  if (!city.border.includes(at)) city.border.push(at);
+  const tile = tileAt(state, at);
+  tile.district = district;
+  tile.ownerCityId = city.id;
+  if (opts.buildings) tile.buildings = [...opts.buildings];
+  if (opts.level) tile.level = opts.level;
+  return tile;
 }

@@ -4,7 +4,7 @@
  * per district and upgrade, which structures and hex traits it places. Plan:
  * docs/tactical-combat.md, section 3.
  */
-import type { BattleAbilityId, BattleObstacleId, FeatureId, TerrainId, UpgradeId } from '../types';
+import type { BattleAbilityId, BattleObstacleId, BuildingId, FeatureId, TerrainId } from '../types';
 
 export interface ObstacleDef {
   name: string;
@@ -49,16 +49,16 @@ export interface PatchRule {
  */
 export const PATCH_CLEAR_RADIUS = 1;
 
-/** What a district upgrade puts on its district's patch (for the district's owner). */
-export interface UpgradePatchRule {
+/** What a district building puts on its district's patch (for the district's owner). */
+export interface BuildingPatchRule {
   /**
    * A ring of `wall` cells `ring` cells from the patch center with `gates` gaps of `gateWidth`
    * cells, evenly spaced (river cells stay open).
    */
   wall?: { ring: number; gates: number; gateWidth: number };
-  /** Hex trait "turret coverage" over the patch (strength `UpgradeDef.turretAttack`). */
+  /** Hex trait "turret coverage" over the patch (strength `BuildingDef.turretAttack`). */
   turret?: true;
-  /** Side ability the upgrade gives the district's owner in a battle over its patch. */
+  /** Side ability the building gives the district's owner in a battle over its patch. */
   ability?: BattleAbilityId;
 }
 
@@ -155,9 +155,13 @@ export const PATCH_RULES: {
    */
   river: { width: number };
   feature: Record<FeatureId, PatchRule>;
-  /** A district's buildings stand as `building` blocks this many cells from the patch center. */
-  district: { buildingRing: number };
-  upgrade: Record<UpgradeId, UpgradePatchRule>;
+  /**
+   * A district's buildings stand as `building` blocks this many cells from the patch center,
+   * at most `maxBlocks` of them (one per direction).
+   */
+  district: { buildingRing: number; maxBlocks: number };
+  /** Battle roles of district buildings; buildings not listed have none. */
+  building: Partial<Record<BuildingId, BuildingPatchRule>>;
 } = {
   terrain: {
     deepWater: { blocked: true },
@@ -200,14 +204,11 @@ export const PATCH_RULES: {
     geothermalVent: { obstacles: [{ obstacle: 'vent', clusters: 2, size: 1 }] },
     fertileGrove: { obstacles: [{ obstacle: 'tree', clusters: 2, size: 2 }] },
   },
-  district: { buildingRing: 2 },
-  upgrade: {
+  district: { buildingRing: 2, maxBlocks: 6 },
+  building: {
     perimeterWall: { wall: { ring: 3, gates: 3, gateWidth: 2 }, ability: 'sealGates' },
     defenseTurret: { turret: true, ability: 'suppressingFire' },
-    // Fusion cell and holo training have no battle role (props only on the globe).
-    fusionCell: {},
     cropDrones: { ability: 'spotting' },
     autoHaulers: { ability: 'supplyDrop' },
-    holoTraining: {},
   },
 };

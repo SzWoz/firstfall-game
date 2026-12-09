@@ -3,18 +3,18 @@ import { BALANCE } from './data/balance';
 import { DISTRICTS } from './data/districts';
 import { UNITS } from './data/units';
 import { nestLevelDef } from './data/fauna';
-import { applyCommand } from './commands';
 import type { CellId } from './grid';
 import { createNewGame } from './newGame';
 import { computeIncome } from './economy';
 import { formatYear } from './queries';
 import {
-  TEST_PLANET,
   addUnit,
   cityPos,
   distance,
   line,
   makeTestState,
+  borderCell,
+  placeDistrict,
   neighbors,
   setTerrain,
   tileAt,
@@ -43,44 +43,34 @@ describe('endTurn', () => {
     const next = endTurn(s);
     expect(stockOf(next)).toEqual({
       ...stockOf(s),
-      food: stockOf(s).food + BALANCE.cityCenterIncome.food,
+      food: stockOf(s).food + BALANCE.cityCenterIncome.food - BALANCE.popFood,
       materials: stockOf(s).materials + BALANCE.cityCenterIncome.materials,
       energy: stockOf(s).energy + BALANCE.cityCenterIncome.energy,
     });
   });
 
   it('adds district income and subtracts unit upkeep', () => {
-    let s = makeTestState();
-    s = applyCommand(s, {
-      type: 'buildDistrict',
-      planetId: TEST_PLANET,
-      at: nb(s, cityPos(s), 0),
-      district: 'farm',
-    }).state;
-    setTerrain(s, nb(s, cityPos(s), 3), 'hills');
-    s = applyCommand(s, {
-      type: 'buildDistrict',
-      planetId: TEST_PLANET,
-      at: nb(s, cityPos(s), 3),
-      district: 'mine',
-    }).state;
-    s = applyCommand(s, {
-      type: 'buildDistrict',
-      planetId: TEST_PLANET,
-      at: nb(s, cityPos(s), 1),
-      district: 'habitat',
-    }).state;
+    const s = makeTestState();
+    const [f, m, h] = [borderCell(s, 0), borderCell(s, 3), borderCell(s, 6)];
+    placeDistrict(s, f, 'farm');
+    setTerrain(s, m, 'hills');
+    placeDistrict(s, m, 'mine');
+    placeDistrict(s, h, 'habitat');
     addUnit(s, 'marine', nb(s, cityPos(s), 4));
     const map = s.system.planets[0]?.map as PlanetMap;
     // Each district earns its base income plus the bonus from its tile's stats.
-    const farm = districtYield(map, nb(s, cityPos(s), 0), 'farm');
-    const mine = districtYield(map, nb(s, cityPos(s), 3), 'mine');
-    const habitat = districtYield(map, nb(s, cityPos(s), 1), 'habitat');
+    const farm = districtYield(map, f, 'farm');
+    const mine = districtYield(map, m, 'mine');
+    const habitat = districtYield(map, h, 'habitat');
     // The fixture's tiles have stats, so the bonus is really part of the income.
     expect(farm.food).toBeGreaterThan(DISTRICTS.farm.income.food ?? 0);
     const income = computeIncome(s);
     expect(income).toEqual({
-      food: BALANCE.cityCenterIncome.food + (farm.food ?? 0) - UNITS.marine.upkeepFood,
+      food:
+        BALANCE.cityCenterIncome.food +
+        (farm.food ?? 0) -
+        UNITS.marine.upkeepFood -
+        BALANCE.popFood,
       materials: BALANCE.cityCenterIncome.materials + (mine.materials ?? 0),
       energy: BALANCE.cityCenterIncome.energy + (habitat.energy ?? 0),
       ore: 0,
@@ -94,15 +84,10 @@ describe('endTurn', () => {
 
   it('a farm on a river tile earns more food than one without', () => {
     const build = (river: boolean) => {
-      let s = makeTestState();
-      const at = nb(s, cityPos(s), 0);
+      const s = makeTestState();
+      const at = borderCell(s);
       if (river) tileAt(s, at).hasRiver = true;
-      s = applyCommand(s, {
-        type: 'buildDistrict',
-        planetId: TEST_PLANET,
-        at,
-        district: 'farm',
-      }).state;
+      placeDistrict(s, at, 'farm');
       return computeIncome(s).food;
     };
     // River floodplain: +2 fertility, one more food per `per` (2) points.

@@ -1,34 +1,34 @@
 import { describe, expect, it } from 'vitest';
-import { DISTRICTS } from './data/districts';
 import { UNITS } from './data/units';
 import { endTurn } from './turn';
 import { applyCommand } from './commands';
 import type { CellId } from './grid';
 import type { DistrictId, GameState } from './types';
-import { getTerritory } from './queries';
 import {
   TEST_CITY,
-  TEST_PLANET,
   addUnit,
   cityPos,
   line,
   makeTestState,
   neighbors,
+  borderCell,
   setTerrain,
   tileAt,
-  setStock,
-  stockOf,
 } from './testing';
 
 function build(state: GameState, at: CellId, district: DistrictId) {
-  return applyCommand(state, { type: 'buildDistrict', planetId: TEST_PLANET, at, district });
+  return applyCommand(state, {
+    type: 'enqueue',
+    site: { cityId: TEST_CITY },
+    order: { kind: 'district', district, at },
+  });
 }
 
 describe('applyCommand', () => {
   it('does not mutate the input state', () => {
     const s = makeTestState();
     const before = JSON.stringify(s);
-    const r = build(s, neighbors(s, cityPos(s))[0] as CellId, 'farm');
+    const r = build(s, borderCell(s), 'farm');
     expect(r.ok).toBe(true);
     expect(JSON.stringify(s)).toBe(before);
     expect(r.state).not.toBe(s);
@@ -40,91 +40,6 @@ describe('applyCommand', () => {
     expect(r.ok).toBe(false);
     expect(r.state).toBe(s);
     if (!r.ok) expect(r.error).toMatch(/already developed/);
-  });
-
-  describe('buildDistrict', () => {
-    it('builds next to territory, charges materials and grows territory', () => {
-      const s = makeTestState();
-      const at = line(s, cityPos(s), 2)[2] as CellId; // distance 2: adjacent to territory
-      const before = getTerritory(s, TEST_PLANET);
-      expect(before.has(at)).toBe(false);
-      setTerrain(s, at, 'hills');
-      const r = build(s, at, 'mine');
-      expect(r.ok).toBe(true);
-      expect(stockOf(r.state).materials).toBe(100 - DISTRICTS.mine.cost);
-      expect(tileAt(r.state, at).district).toBe('mine');
-      expect(tileAt(r.state, at).ownerCityId).toBe(TEST_CITY);
-      const after = getTerritory(r.state, TEST_PLANET);
-      expect(after.size).toBeGreaterThan(before.size);
-      expect(after.has(line(s, cityPos(s), 3)[3] as CellId)).toBe(true);
-    });
-
-    it('rejects tiles too far from territory', () => {
-      const s = makeTestState();
-      const far = line(s, cityPos(s), 3)[3] as CellId;
-      expect(build(s, far, 'farm').ok).toBe(false);
-    });
-
-    it('rejects disallowed terrain', () => {
-      const s = makeTestState();
-      const at = neighbors(s, cityPos(s))[0] as CellId;
-      setTerrain(s, at, 'water');
-      expect(build(s, at, 'farm').ok).toBe(false);
-      setTerrain(s, at, 'mountains');
-      expect(build(s, at, 'farm').ok).toBe(false);
-      expect(build(s, at, 'mine').ok).toBe(true);
-    });
-
-    it('rejects when materials are insufficient', () => {
-      const s = makeTestState();
-      stockOf(s).materials = DISTRICTS.barracks.cost - 1;
-      expect(build(s, neighbors(s, cityPos(s))[0] as CellId, 'barracks').ok).toBe(false);
-    });
-  });
-
-  describe('trainUnit', () => {
-    it('requires barracks', () => {
-      const s = makeTestState();
-      const r = applyCommand(s, { type: 'trainUnit', cityId: TEST_CITY, unit: 'marine' });
-      expect(r.ok).toBe(false);
-    });
-
-    it('trains a marine on the barracks tile, not ready until next turn', () => {
-      const s0 = makeTestState();
-      const at = neighbors(s0, cityPos(s0))[0] as CellId;
-      const s1 = build(s0, at, 'barracks').state;
-      const r = applyCommand(s1, { type: 'trainUnit', cityId: TEST_CITY, unit: 'marine' });
-      expect(r.ok).toBe(true);
-      const units = Object.values(r.state.units);
-      expect(units).toHaveLength(1);
-      expect(units[0]?.pos).toEqual(at);
-      expect(units[0]?.movesLeft).toBe(0);
-      expect(stockOf(r.state).materials).toBe(
-        stockOf(s1).materials - (UNITS.marine.cost.materials ?? 0),
-      );
-      expect(stockOf(r.state).energy).toBe(stockOf(s1).energy - (UNITS.marine.cost.energy ?? 0));
-    });
-
-    it('respects the unit cap', () => {
-      let s = makeTestState();
-      setStock(s, { food: 999, materials: 999, energy: 999 });
-      s = build(s, neighbors(s, cityPos(s))[0] as CellId, 'barracks').state;
-      for (let i = 0; i < 2; i++) {
-        const r = applyCommand(s, { type: 'trainUnit', cityId: TEST_CITY, unit: 'marine' });
-        expect(r.ok).toBe(true);
-        s = r.state;
-      }
-      expect(applyCommand(s, { type: 'trainUnit', cityId: TEST_CITY, unit: 'marine' }).ok).toBe(
-        false,
-      );
-    });
-
-    it('rejects fauna types', () => {
-      const s = makeTestState();
-      expect(applyCommand(s, { type: 'trainUnit', cityId: TEST_CITY, unit: 'crawler' }).ok).toBe(
-        false,
-      );
-    });
   });
 
   describe('moveUnit', () => {

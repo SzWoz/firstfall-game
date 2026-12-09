@@ -585,8 +585,12 @@ export function reachableArea(map: PlanetMap, from: CellId): Set<CellId> {
   return seen;
 }
 
+/** Terrain the 7 cells of a city may stand on (all of the start's neighbors must be one). */
+const CITY_GROUND = new Set(['plains', 'forest', 'sand', 'hills']);
+
 /**
- * Best plains cell for the city: away from the poles, with passable neighbors, lots of plains
+ * Best plains cell for the city: away from the poles, with buildable land on every neighbor
+ * (the city covers them), lots of plains
  * around, and forest plus hills/mountains nearby (for farms and mines).
  * With `strict`, a mineable cell within 3 is required.
  */
@@ -599,7 +603,8 @@ function pickStart(map: PlanetMap, strict: boolean): CellId | undefined {
     const id = tile.cell;
     if (tile.terrain !== 'plains') continue;
     if (Math.abs(grid.centers[3 * id + 1] as number) > PLANETGEN.maxStartLatitude) continue;
-    if (!(grid.neighbors[id] as CellId[]).every((n) => isPassable(map.tiles[n]))) continue;
+    const ring = grid.neighbors[id] as CellId[];
+    if (!ring.every((n) => CITY_GROUND.has(map.tiles[n]?.terrain ?? ''))) continue;
     const near = cellsInRange(grid, id, 2).map(terrainAt);
     const around = cellsInRange(grid, id, 3).map(terrainAt);
     const plains = near.filter((t) => t === 'plains').length;
@@ -678,7 +683,9 @@ function placeFeatures(rng: RngHolder, map: PlanetMap, start: CellId): void {
   const s = sizeScale(map.frequency);
   const isLand = (t: Tile | undefined) => isPassable(t) && t?.terrain !== 'alienNest';
   const isWaterTile = (t: Tile | undefined) => t?.terrain === 'water' || t?.terrain === 'deepWater';
-  const free = (t: Tile) => isLand(t) && t.cell !== start && t.feature === undefined;
+  // Never on the city's own 7 cells (districts can't stand there).
+  const city = new Set(cellsInRange(grid, start, 1));
+  const free = (t: Tile) => isLand(t) && !city.has(t.cell) && t.feature === undefined;
 
   for (const id of cfg.order) {
     const def = FEATURES[id];
@@ -689,7 +696,7 @@ function placeFeatures(rng: RngHolder, map: PlanetMap, start: CellId): void {
       octaves: cfg.noiseOctaves,
     });
     const eligible = map.tiles.filter(
-      (t) => isLand(t) && t.cell !== start && def.terrain.includes(t.terrain),
+      (t) => isLand(t) && !city.has(t.cell) && def.terrain.includes(t.terrain),
     );
     const quota = Math.round(def.density * eligible.length);
     const scored = eligible
@@ -710,7 +717,7 @@ function placeFeatures(rng: RngHolder, map: PlanetMap, start: CellId): void {
   // Start guarantee: the player should see the mechanic right away.
   const area = cellsInRange(grid, start, cfg.startRadius)
     .map((c) => map.tiles[c] as Tile)
-    .filter((t) => t.cell !== start && isLand(t));
+    .filter((t) => !city.has(t.cell) && isLand(t));
   const helps = (t: Tile) =>
     t.feature !== undefined && featureBoostsDistrictOn(t.feature, t.terrain);
   if (area.some(helps)) return;

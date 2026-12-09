@@ -13,6 +13,28 @@ export const BALANCE = {
   startingResources: { food: 20, materials: 40, energy: 10, ore: 0, alloys: 0 } satisfies Resources,
   cityCenterIncome: { food: 2, materials: 2, energy: 1 } satisfies Partial<Resources>,
   baseUnitCap: 2,
+
+  // Cities (docs/city-rework.md).
+  /** Population of a new city. */
+  startPop: 1,
+  /** Food eaten per pop per turn (from the city's network). */
+  popFood: 1,
+  /** Population room of every city before housing buildings and districts. */
+  baseHousing: 4,
+  /** Food needed for the next pop: growthBase + growthPerPop * pop. */
+  growthBase: 6,
+  growthPerPop: 3,
+  /** Pop needed for each city level (entry 0 = level 1). */
+  cityLevelPop: [1, 4, 8, 13, 20],
+  /** Border cells a city claims on reaching each level (entry 0 = level 1: none). */
+  borderClaims: [0, 5, 5, 6, 6],
+  /** Work rate of a city: cityBaseWork + workPerPop * pop. */
+  cityBaseWork: 3,
+  workPerPop: 1,
+  /** Work rate of a district by level (entry 0 = level 1). */
+  districtWork: [3, 4, 5],
+  /** Most entries in one production queue. */
+  queueMax: 8,
   nestMaxHp: 15,
   nestDefense: 4,
   /** A nest gains a level every this many turns since its last level-up (see NEST_LEVELS). */

@@ -828,7 +828,12 @@ export class ModelBuilder {
   }
 
   private plateGeo(pts: [number, number][], thick: number, b: number): BufferGeometry {
-    const bevel = Math.min(b, thick * 0.45);
+    // The bevel never exceeds a fraction of the outline's smaller side (a long thin slab extruded
+    // along its length would otherwise fold over itself).
+    const xs = pts.map((p) => p[0]);
+    const ys = pts.map((p) => p[1]);
+    const side = Math.min(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys));
+    const bevel = Math.min(b, thick * 0.45, side * 0.25);
     const shape = new Shape(pts.map(([x, y]) => new Vector2(x, y)));
     return new ExtrudeGeometry(shape, {
       depth: Math.max(1e-4, thick - 2 * bevel),

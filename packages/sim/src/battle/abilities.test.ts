@@ -5,15 +5,15 @@ import { BALANCE } from '../data/balance';
 import { UNITS } from '../data/units';
 import type { CellId } from '../grid';
 import {
-  TEST_CITY,
   TEST_PLANET,
   addUnit,
   cityPos,
   makeTestState,
+  borderCell,
+  placeDistrict,
   neighbors,
-  tileAt,
 } from '../testing';
-import type { AbilityUse, BattleState, BattleTrait, UnitOrder, UpgradeId } from '../types';
+import type { AbilityUse, BattleState, BattleTrait, UnitOrder, BuildingId } from '../types';
 import { aiAbilities } from './ai';
 import { generateBattleField } from './field';
 import { hexDistance, hexLine } from './hexgrid';
@@ -27,20 +27,16 @@ import {
 } from './query';
 import { resolveRound } from './resolve';
 
-/** A habitat next to the city with the given upgrades (level 3: two upgrade slots). */
-function district(upgrades: UpgradeId[], kind: 'habitat' | 'farm' | 'mine' = 'habitat') {
+/** A district in the city's border with the given buildings (level 3). */
+function district(upgrades: BuildingId[], kind: 'habitat' | 'farm' | 'mine' = 'habitat') {
   const s = makeTestState();
-  const at = neighbors(s, cityPos(s))[0] as CellId;
-  const t = tileAt(s, at);
-  t.district = kind;
-  t.ownerCityId = TEST_CITY;
-  t.level = 3;
-  t.upgrades = upgrades;
+  const at = borderCell(s);
+  placeDistrict(s, at, kind, { buildings: upgrades, level: 3 });
   return { s, at };
 }
 
 /** A battle over the district tile on an emptied field (traits kept), no units yet. */
-function districtBattle(upgrades: UpgradeId[], kind?: 'habitat' | 'farm' | 'mine'): BattleState {
+function districtBattle(upgrades: BuildingId[], kind?: 'habitat' | 'farm' | 'mine'): BattleState {
   const { s, at } = district(upgrades, kind);
   const field = generateBattleField(s, TEST_PLANET, at, 3);
   for (const c of field.cells) {

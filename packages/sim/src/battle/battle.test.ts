@@ -417,10 +417,18 @@ function playToNest(seed: string): { actions: GameAction[]; final: GameState } {
     .sort((a, b) => cellDistance(grid, a.cell, city.pos) - cellDistance(grid, b.cell, city.pos))[0];
   if (!nest) throw new Error('no nest');
   const toNest = searchPaths(map, nest.cell, new Set());
-  for (const n of neighborsOf(map, city.pos))
-    if (tryAction({ type: 'buildDistrict', planetId, at: n, district: 'barracks' })) break;
-  for (let t = 0; t < 30; t++) {
-    tryAction({ type: 'trainUnit', cityId: city.id, unit: 'marine' });
+  for (const n of city.border) {
+    const order = { kind: 'district' as const, district: 'barracks' as const, at: n };
+    if (tryAction({ type: 'enqueue', site: { cityId: city.id }, order })) break;
+  }
+  for (let t = 0; t < 40; t++) {
+    for (const tile of getMap(state, planetId)?.tiles ?? [])
+      if (tile.district === 'barracks' && tile.ownerCityId === city.id)
+        tryAction({
+          type: 'enqueue',
+          site: { planetId, at: tile.cell },
+          order: { kind: 'unit', unit: 'marine' },
+        });
     for (const b of state.battles ?? []) {
       tryAction({ type: 'battleOrders', battleId: b.id, orders: aiOrders(b, 'player') });
       tryAction({ type: 'battleAutoResolve', battleId: b.id });

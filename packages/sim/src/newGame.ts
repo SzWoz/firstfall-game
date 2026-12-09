@@ -1,9 +1,10 @@
 import { BALANCE } from './data/balance';
 import { generatePlanetMap, generateStarSystem, pickFrequency, systemRadiusFor } from './mapgen';
 import { seedFrom } from './rng';
-import type { City, GameState, Planet, Resources, Tile } from './types';
+import { markCityCells, newCity } from './city';
+import type { GameState, Planet } from './types';
 
-export const CURRENT_SAVE_VERSION = 4 as const;
+export const CURRENT_SAVE_VERSION = 5 as const;
 
 export function createNewGame(seed: string): GameState {
   const rng = { rngState: seedFrom(seed) };
@@ -13,8 +14,10 @@ export function createNewGame(seed: string): GameState {
   planet.map = map;
   planet.radius = systemRadiusFor(map.frequency);
 
-  const cityId = 'city-1';
-  (map.tiles[start] as Tile).ownerCityId = cityId;
+  const city = newCity(map, 'city-1', 'Landfall', startPlanetId, start, {
+    ...BALANCE.startingResources,
+  });
+  markCityCells(map, city);
 
   return {
     version: CURRENT_SAVE_VERSION,
@@ -23,15 +26,7 @@ export function createNewGame(seed: string): GameState {
     turn: 1,
     system,
     startPlanetId,
-    cities: [
-      {
-        id: cityId,
-        name: 'Landfall',
-        planetId: startPlanetId,
-        pos: start,
-        stock: { ...BALANCE.startingResources },
-      },
-    ],
+    cities: [city],
     units: {},
     nextId: 1,
     milestones: { firstNestDestroyed: false },
@@ -40,26 +35,12 @@ export function createNewGame(seed: string): GameState {
 }
 
 /**
- * Upgrades a parsed save to the current shape, or returns null if it can't be read. v3 kept one
- * global `resources` pool; v4 keeps a stock per city, so the pool moves to the first city.
+ * Upgrades a parsed save to the current shape, or returns null if it can't be read. v5 (7-hex
+ * cities, production queues, buildings without slots) changed too much to migrate older saves.
  */
 export function migrateSave(raw: unknown): GameState | null {
   if (typeof raw !== 'object' || raw === null) return null;
   const save = raw as { version?: unknown };
   if (save.version === CURRENT_SAVE_VERSION) return raw as GameState;
-  if (save.version !== 3) return null;
-  const old = raw as Omit<GameState, 'version' | 'cities'> & {
-    resources?: Partial<Resources>;
-    cities: Omit<City, 'stock'>[];
-  };
-  const { resources, ...rest } = old;
-  const empty = { food: 0, materials: 0, energy: 0, ore: 0, alloys: 0 };
-  return {
-    ...rest,
-    version: CURRENT_SAVE_VERSION,
-    cities: old.cities.map((c, i) => ({
-      ...c,
-      stock: i === 0 ? { ...empty, ...resources } : { ...empty },
-    })),
-  };
+  return null;
 }

@@ -4,17 +4,18 @@ import { runTurrets } from '../combat';
 import { BALANCE } from '../data/balance';
 import { NEST_LEVELS } from '../data/fauna';
 import { PATCH_RULES } from '../data/battlefield';
-import { UPGRADES } from '../data/upgrades';
+import { BUILDINGS } from '../data/buildings';
 import { cloneState } from '../draft';
 import type { CellId } from '../grid';
 import { nestFauna } from '../queries';
 import {
-  TEST_CITY,
   TEST_PLANET,
   addUnit,
   cityPos,
   line,
   makeTestState,
+  borderCell,
+  placeDistrict,
   neighbors,
   setTerrain,
   tileAt,
@@ -25,16 +26,14 @@ import { fieldDistance, generateBattleField, patchOfMapCell } from './field';
 import { hexDistance } from './hexgrid';
 import { resolveRound } from './resolve';
 
-/** A habitat next to the city with buildings in slots 0 and 2 and the given upgrades. */
-function withDistrict(upgrades: ('perimeterWall' | 'defenseTurret')[]) {
+/** A habitat in the city's border with two plain buildings and the given defenses. */
+function withDistrict(defenses: ('perimeterWall' | 'defenseTurret')[]) {
   const s = makeTestState();
-  const at = neighbors(s, cityPos(s))[0] as CellId;
-  const t = tileAt(s, at);
-  t.district = 'habitat';
-  t.ownerCityId = TEST_CITY;
-  t.buildings = ['housingBlock', null, 'solarArray'];
-  t.level = 3;
-  t.upgrades = upgrades;
+  const at = borderCell(s);
+  placeDistrict(s, at, 'habitat', {
+    buildings: ['housingBlock', 'solarArray', ...defenses],
+    level: 3,
+  });
   return { s, at };
 }
 
@@ -42,7 +41,7 @@ const cellsOf = (b: { cells: (BattleCell | null)[] }, patch: number, obstacle: s
   b.cells.filter((c) => c?.patch === patch && c.obstacle === obstacle);
 
 describe('districts on the battlefield', () => {
-  it('buildings stand as full-cover blocks around the patch center, one per built slot', () => {
+  it('buildings stand as full-cover blocks around the patch center, one per building', () => {
     const { s, at } = withDistrict([]);
     const f = generateBattleField(s, TEST_PLANET, at, 5);
     const blocks = cellsOf(f, 0, 'building');
@@ -55,7 +54,7 @@ describe('districts on the battlefield', () => {
 
   it('a perimeter wall rings the patch with gates; it works whichever side attacks', () => {
     const { s, at } = withDistrict(['perimeterWall']);
-    const rule = PATCH_RULES.upgrade.perimeterWall.wall;
+    const rule = PATCH_RULES.building.perimeterWall?.wall;
     if (!rule) throw new Error('no wall rule');
     const ringSize = 6 * rule.ring;
     const f = generateBattleField(s, TEST_PLANET, at, 5);
@@ -67,20 +66,20 @@ describe('districts on the battlefield', () => {
     const g = generateBattleField(s, TEST_PLANET, next, 5);
     const patch = patchOfMapCell(g, at) as number;
     expect(cellsOf(g, patch, 'wall')).toHaveLength(walls.length);
-    expect(cellsOf(g, patch, 'building')).toHaveLength(2);
+    expect(cellsOf(g, patch, 'building')).toHaveLength(3);
   });
 
   it('a defense turret gives its patch a turret trait for the player', () => {
     const { s, at } = withDistrict(['perimeterWall', 'defenseTurret']);
     const f = generateBattleField(s, TEST_PLANET, at, 5);
     expect(f.traits?.find((t) => t.kind === 'turret')).toEqual({
-      id: `turret-${at}-1`,
+      id: `turret-${at}-defenseTurret`,
       kind: 'turret',
-      upgrade: 'defenseTurret',
+      building: 'defenseTurret',
       owner: 'player',
       patch: 0,
       cell: f.patches[0]?.center,
-      attack: UPGRADES.defenseTurret.turretAttack,
+      attack: BUILDINGS.defenseTurret.turretAttack,
       ability: 'suppressingFire',
     });
   });
@@ -103,7 +102,7 @@ function turretBattle(): BattleState {
     {
       id: 'turret-x-0',
       kind: 'turret',
-      upgrade: 'defenseTurret',
+      building: 'defenseTurret',
       owner: 'player',
       patch: 0,
       cell: center,
